@@ -1,0 +1,116 @@
+# Publishing the QCAA Word Count Tool on GitHub
+
+## 1. Create the repository
+
+- github.com > New repository.
+- Name: `QCAA-Word-Count-Tool`. Visibility: **Public** (the update check runs
+  unauthenticated; a private repo would need a token inside the template).
+- Tick "Add a README" if you want; either way you will replace it below.
+- Branch name `main` (the template assumes `main`; if yours is `master`, change
+  `QCAA_UPDATE_BRANCH` in `src/QCAA_Word_Count.bas`).
+
+## 2. Suggested repository layout
+
+```
+README.md                 <- use dist/README.txt content, plus a screenshot
+version.json              <- the update check reads this
+dist/
+  QCAA Word Count Tool.dotm
+  Install QCAA Word Count Tool.bat
+  README.txt
+src/
+  QCAA_Word_Count.bas
+  QCAA_Word_Count_Rules.bas
+scripts/
+  build_dotm.ps1
+  package_dotm.py
+tests/
+  ...
+GITHUB_SETUP.md           <- this file
+```
+
+Pushing the source and scripts is optional, but it makes the project a real
+"made this myself" artefact for interviews and for marking, and it lets someone
+else rebuild the template.
+
+## 3. Point the template at the repository
+
+In `src/QCAA_Word_Count.bas`:
+
+```vba
+Public Const QCAA_TOOL_VERSION As String = "1.0.0"
+Public Const QCAA_UPDATE_OWNER As String = "<your-github-username>"
+Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-Count-Tool"
+Public Const QCAA_UPDATE_BRANCH As String = "main"
+```
+
+Until `REPLACE_OWNER` / `REPLACE_REPO` are replaced, the button reports that the
+tool is not pointed at a download site yet.
+
+Then in `version.json` at the repository root:
+
+```json
+{
+  "version": "1.0.0",
+  "url": "https://github.com/<owner>/QCAA-Word-Count-Tool/releases/latest",
+  "notes": ""
+}
+```
+
+`QCAA_TOOL_VERSION` and `version.json` must always be the **same number**. If the
+published number is higher than the baked-in one, teachers are told an update
+exists; if you forget to raise one of them you either nag forever or never
+update.
+
+## 4. Rebuild and publish
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_dotm.ps1
+python scripts\package_dotm.py
+Copy-Item "$env:USERPROFILE\Documents\deepseek-harness\default-workspace\_qcqa-build\out\QCAA Word Count Tool.dotm" `
+          "$env:USERPROFILE\Documents\qcaa-word-count\dist\" -Force
+```
+
+Close Word first: the STARTUP copy cannot be replaced while it is loaded.
+Then copy the new `.dotm` into `%APPDATA%\Microsoft\Word\STARTUP` and rebuild the
+zip from `dist/`.
+
+## 5. Create the release
+
+- Releases > Draft a new release.
+- Tag `v1.0.0`, title "1.0.0", short notes (these can also go in `version.json`
+  under `notes`; they are shown in the update message).
+- Attach `QCAA Word Count Tool.zip` as the release asset.
+- Publish. `releases/latest` now points at it.
+
+## 6. Shipping an update later
+
+1. Edit the code.
+2. Raise `QCAA_TOOL_VERSION` in `src/QCAA_Word_Count.bas`.
+3. Raise `version` in `version.json` to the same string.
+4. Rebuild, copy to the zip, commit both, publish a new release.
+
+Teachers click **Check for updates**; if the published number is higher they are
+offered the download page. Nothing installs itself, so a bad release cannot be
+pushed into 300 machines at once.
+
+## How the check behaves
+
+| Situation | What the teacher sees |
+|---|---|
+| Published version is higher | "A newer version is available", installed vs latest, optional notes, and a Yes/No offer to open the download page |
+| Same version | "This copy is up to date" |
+| Local copy is higher | "This copy is newer than the published version" |
+| No internet / blocked | "Could not reach the update server", plus the download page URL to open manually |
+| Not configured | "not pointed at a download site yet" |
+
+Network details: prefers `MSXML2.ServerXMLHTTP` with 3 s connect and 5 s receive
+timeouts so a dead school proxy cannot freeze Word, then falls back to
+`MSXML2.XMLHTTP`, which honours the system/WinINet proxy. The version file is
+read from `raw.githubusercontent.com`, which is CDN-served and not subject to the
+GitHub API's 60 requests/hour limit (important when a whole staffroom shares one
+school IP). Edits to `version.json` can take a few minutes to reach the raw CDN.
+
+The check only runs when the button is pressed. It never runs at Word startup,
+adds nothing to the count popup, and no other behaviour of the word count
+changed.

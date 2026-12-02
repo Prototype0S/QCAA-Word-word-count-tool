@@ -1,0 +1,2571 @@
+Option Explicit
+Public QCAA_WordPattern As String
+' ============================================================
+' QCAA Word Count Tool - exclusion rules, counting and text helpers
+' Matched module: QCAA_Word_Count
+' Made by Edward Carroll and DeepSeek AI
+' ============================================================
+
+Public QCAA_BodyWords As Long
+Public QCAA_TableWords As Long
+Public QCAA_NoteWordsCount As Long
+Public QCAA_TextBoxWordsCount As Long
+Public QCAA_ExclMajorWords As Long
+Public QCAA_ExclNumberWords As Long
+Public QCAA_ExclCitationWords As Long
+Public QCAA_ExclHeaderWords As Long
+
+Private QCAA_RegexCache As Collection
+' Citation shapes depend on which words are capitalised, so they get their own
+' case-sensitive cache: the shared one above runs with IgnoreCase on.
+Private QCAA_RegexCaseCache As Collection
+
+' Separate index of Major ranges only. The overlap test is called once per
+' numeric match and once per symbol run, so scanning every exclusion range
+' (thousands on a long document) made long documents crawl.
+Private QCAA_MajorStarts() As Long
+Private QCAA_MajorEnds() As Long
+Private QCAA_MajorCount As Long
+Private QCAA_MajorCapacity As Long
+
+Public Function QCAA_Regex(ByVal pattern As String) As Object
+    ' One RegExp per pattern. Creating these inside paragraph loops was the
+    ' main reason long documents took minutes.
+    Dim rx As Object
+    If Len(pattern) = 0 Then pattern = "."
+    If QCAA_RegexCache Is Nothing Then Set QCAA_RegexCache = New Collection
+    On Error Resume Next
+    Set rx = QCAA_RegexCache(pattern)
+    On Error GoTo 0
+    If rx Is Nothing Then
+        Set rx = CreateObject("VBScript.RegExp")
+        rx.Global = True
+        rx.IgnoreCase = True
+        rx.pattern = pattern
+        On Error Resume Next
+        QCAA_RegexCache.Add rx, pattern
+        Err.Clear
+    End If
+    Set QCAA_Regex = rx
+End Function
+
+Public Sub QCAA_BuildExclusions(ByVal doc As Document)
+    QCAA_InitPattern
+    QCAA_ResetRanges
+    QCAA_JudgementWords = 0
+    Application.StatusBar = "QCAA Word Count Tool: excluding live citation fields..."
+    QCAA_AddSpecificFieldExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding equations..."
+    QCAA_AddEquationExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding struck-through and hidden text..."
+    QCAA_AddDeletedTextExclusions doc
+    ' Section regions are found before captions and data tables so that a
+    ' caption or table already inside a contents page, reference list or
+    ' appendix is not also counted towards the worst-case figure.
+    Application.StatusBar = "QCAA Word Count Tool: excluding table of contents paragraphs..."
+    QCAA_AddContentsParagraphExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding title pages..."
+    QCAA_AddTitlePageExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding named sections..."
+    QCAA_AddNamedSectionExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding trailing reference lists..."
+    QCAA_AddTrailingReferenceExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding table and figure captions..."
+    QCAA_AddTableCaptionExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding raw and processed data tables..."
+    QCAA_AddDataTableExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding typed citations..."
+    QCAA_AddTypedCitationExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding web links..."
+    QCAA_AddUrlExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding numbers..."
+    QCAA_AddNumericExpressionExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding symbols..."
+    QCAA_AddSymbolExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: sorting exclusion ranges..."
+    QCAA_SortRanges
+    QCAA_MergeRanges
+End Sub
+
+Public Sub QCAA_ResetRanges()
+    QCAARangeCount = 0
+    QCAARangeCapacity = 0
+    Erase QCAARanges
+    QCAA_MajorCount = 0
+    QCAA_MajorCapacity = 0
+    Erase QCAA_MajorStarts
+    Erase QCAA_MajorEnds
+End Sub
+
+Public Sub QCAA_AddRange(ByVal startPos As Long, _
+                          ByVal endPos As Long, _
+                          ByVal reason As String, _
+                          ByVal category As String)
+    If endPos <= startPos Then Exit Sub
+    QCAARangeCount = QCAARangeCount + 1
+    If QCAARangeCount > QCAARangeCapacity Then
+        QCAARangeCapacity = QCAARangeCount + 500
+        ReDim Preserve QCAARanges(1 To QCAARangeCapacity)
+    End If
+    QCAARanges(QCAARangeCount).startPos = startPos
+    QCAARanges(QCAARangeCount).endPos = endPos
+    QCAARanges(QCAARangeCount).reason = reason
+    QCAARanges(QCAARangeCount).category = category
+    If category = "Major" Then QCAA_AddMajorRange startPos, endPos
+End Sub
+
+Private Sub QCAA_AddMajorRange(ByVal startPos As Long, ByVal endPos As Long)
+    QCAA_MajorCount = QCAA_MajorCount + 1
+    If QCAA_MajorCount > QCAA_MajorCapacity Then
+        QCAA_MajorCapacity = QCAA_MajorCount + 200
+        ReDim Preserve QCAA_MajorStarts(1 To QCAA_MajorCapacity)
+        ReDim Preserve QCAA_MajorEnds(1 To QCAA_MajorCapacity)
+    End If
+    QCAA_MajorStarts(QCAA_MajorCount) = startPos
+    QCAA_MajorEnds(QCAA_MajorCount) = endPos
+End Sub
+
+Public Sub QCAA_SortRanges()
+    ' Shell sort: order of magnitude faster than the old selection sort
+    ' once a document produces thousands of exclusion ranges.
+    Dim i As Long
+    Dim j As Long
+    Dim gap As Long
+    Dim temp As QCAAExclusionRange
+    If QCAARangeCount <= 1 Then Exit Sub
+    gap = 1
+    Do While gap < QCAARangeCount
+        gap = gap * 2 + 1
+    Loop
+    Do
+        gap = gap \ 2
+        For i = gap + 1 To QCAARangeCount
+            temp = QCAARanges(i)
+            j = i
+            Do While j > gap
+                If QCAARanges(j - gap).startPos <= temp.startPos Then Exit Do
+                QCAARanges(j) = QCAARanges(j - gap)
+                j = j - gap
+            Loop
+            QCAARanges(j) = temp
+        Next i
+    Loop While gap > 1
+End Sub
+
+Public Sub QCAA_MergeRanges()
+    Dim merged() As QCAAExclusionRange
+    Dim mergedCount As Long
+    Dim i As Long
+    If QCAARangeCount = 0 Then Exit Sub
+    ' Allocate once: the old ReDim Preserve inside the loop copied the whole
+    ' array on every merge, which is quadratic on long documents.
+    ReDim merged(1 To QCAARangeCount)
+    mergedCount = 1
+    merged(1) = QCAARanges(1)
+    For i = 2 To QCAARangeCount
+        ' Strict overlap only. Treating touching ranges as overlapping let a
+        ' symbol range at the end of a caption stretch the merged Major range
+        ' into the next paragraph.
+        If QCAARanges(i).startPos < merged(mergedCount).endPos Then
+            If QCAARanges(i).endPos > merged(mergedCount).endPos Then
+                merged(mergedCount).endPos = QCAARanges(i).endPos
+            End If
+            merged(mergedCount).category = QCAA_CombineCategory(merged(mergedCount).category, QCAARanges(i).category)
+            If InStr(1, merged(mergedCount).reason, QCAARanges(i).reason, vbTextCompare) = 0 Then
+                merged(mergedCount).reason = merged(mergedCount).reason & "; " & QCAARanges(i).reason
+            End If
+        Else
+            mergedCount = mergedCount + 1
+            merged(mergedCount) = QCAARanges(i)
+        End If
+    Next i
+    Erase QCAARanges
+    QCAARangeCount = mergedCount
+    QCAARangeCapacity = mergedCount
+    QCAARanges = merged
+End Sub
+
+Public Function QCAA_CombineCategory(ByVal a As String, ByVal b As String) As String
+    If a = "Major" Or b = "Major" Then
+        QCAA_CombineCategory = "Major"
+    ElseIf a = "HeaderFooter" Or b = "HeaderFooter" Then
+        QCAA_CombineCategory = "HeaderFooter"
+    ElseIf a = "CitationField" Or b = "CitationField" Then
+        QCAA_CombineCategory = "CitationField"
+    Else
+        QCAA_CombineCategory = "NumberSymbol"
+    End If
+End Function
+
+Public Function QCAA_IsRangeOverlappingExcluded(ByVal startPos As Long, ByVal endPos As Long) As Boolean
+    Dim lo As Long
+    Dim hi As Long
+    Dim mid As Long
+    Dim candidate As Long
+    If QCAARangeCount = 0 Then
+        QCAA_IsRangeOverlappingExcluded = False
+        Exit Function
+    End If
+    lo = 1
+    hi = QCAARangeCount
+    candidate = 0
+    Do While lo <= hi
+        mid = (lo + hi) \ 2
+        If QCAARanges(mid).startPos < endPos Then
+            candidate = mid
+            lo = mid + 1
+        Else
+            hi = mid - 1
+        End If
+    Loop
+    If candidate > 0 Then
+        If QCAARanges(candidate).endPos > startPos Then
+            ' Number/symbol ranges must not remove whole words: H2O, COVID-19
+            ' and similar letter-number words are still words for QCAA counting.
+            If QCAARanges(candidate).category <> "NumberSymbol" Then
+                QCAA_IsRangeOverlappingExcluded = True
+                Exit Function
+            End If
+        End If
+    End If
+    QCAA_IsRangeOverlappingExcluded = False
+End Function
+
+Public Function QCAA_IsInsideExistingMajorRange(ByVal startPos As Long, ByVal endPos As Long) As Boolean
+    ' Scans only the Major index, not every exclusion range.
+    Dim i As Long
+    For i = 1 To QCAA_MajorCount
+        If startPos >= QCAA_MajorStarts(i) Then
+            If endPos <= QCAA_MajorEnds(i) Then
+                QCAA_IsInsideExistingMajorRange = True
+                Exit Function
+            End If
+        End If
+    Next i
+    QCAA_IsInsideExistingMajorRange = False
+End Function
+
+Public Function QCAA_ExcludedCategoryAt(ByVal startPos As Long, ByVal endPos As Long) As String
+    ' Category of the exclusion range covering these characters, used for the
+    ' breakdown line so the count can be audited.
+    Dim lo As Long
+    Dim hi As Long
+    Dim mid As Long
+    Dim candidate As Long
+    If QCAARangeCount = 0 Then Exit Function
+    lo = 1
+    hi = QCAARangeCount
+    candidate = 0
+    Do While lo <= hi
+        mid = (lo + hi) \ 2
+        If QCAARanges(mid).startPos < endPos Then
+            candidate = mid
+            lo = mid + 1
+        Else
+            hi = mid - 1
+        End If
+    Loop
+    If candidate > 0 Then
+        If QCAARanges(candidate).endPos > startPos Then
+            QCAA_ExcludedCategoryAt = QCAARanges(candidate).category
+        End If
+    End If
+End Function
+
+Public Sub QCAA_CountExcludedToken(ByVal startPos As Long, ByVal endPos As Long)
+    Select Case QCAA_ExcludedCategoryAt(startPos, endPos)
+        Case "NumberSymbol"
+            QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
+        Case "CitationField"
+            QCAA_ExclCitationWords = QCAA_ExclCitationWords + 1
+        Case "HeaderFooter"
+            QCAA_ExclHeaderWords = QCAA_ExclHeaderWords + 1
+        Case Else
+            QCAA_ExclMajorWords = QCAA_ExclMajorWords + 1
+    End Select
+End Sub
+
+Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim regex As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim tokenStart As Long
+    Dim tokenEnd As Long
+    Dim count As Long
+    Dim paraCounter As Long
+    Dim inTable As Boolean
+    Dim tokenTotal As Long
+    Dim i As Long
+    Dim mathyCount As Long
+    Dim letterChars As Long
+    Dim equationHeavy As Boolean
+    Dim tokenStarts() As Long
+    Dim tokenEnds() As Long
+    Dim tokenExcluded() As Boolean
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set regex = QCAA_Regex(QCAA_WordPattern)
+    QCAA_BodyWords = 0
+    QCAA_TableWords = 0
+    QCAA_ExclMajorWords = 0
+    QCAA_ExclNumberWords = 0
+    QCAA_ExclCitationWords = 0
+    QCAA_ExclHeaderWords = 0
+    count = 0
+    paraCounter = 0
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: counting paragraph " & paraCounter & "..."
+            DoEvents
+        End If
+        inTable = False
+        On Error Resume Next
+        inTable = para.Range.Information(12)
+        Err.Clear
+        On Error GoTo 0
+        paraText = QCAA_CountText(para.Range.text)
+        If regex.Test(paraText) Then
+            Set matches = regex.Execute(paraText)
+            tokenTotal = matches.count
+            ReDim tokenStarts(1 To tokenTotal)
+            ReDim tokenEnds(1 To tokenTotal)
+            ReDim tokenExcluded(1 To tokenTotal)
+            mathyCount = 0
+            For i = 1 To tokenTotal
+                Set m = matches(i - 1)
+                tokenStarts(i) = para.Range.Start + m.FirstIndex
+                tokenEnds(i) = tokenStarts(i) + m.Length
+                tokenExcluded(i) = QCAA_IsRangeOverlappingExcluded(tokenStarts(i), tokenEnds(i))
+                If tokenExcluded(i) Then mathyCount = mathyCount + 1
+            Next i
+            ' A paragraph made mostly of digits and operators is a calculation.
+            ' QCAA excludes calculations, so the single-letter variables in it
+            ' ("V" in "V = 4.5 x 3") are not words. Counting excluded word
+            ' tokens cannot detect this, because numbers and operators are not
+            ' word tokens at all, so the paragraph is measured by characters.
+            equationHeavy = False
+            If QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then
+                letterChars = 0
+                mathyCount = 0
+                For i = 1 To Len(paraText)
+                    If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
+                        letterChars = letterChars + 1
+                    ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
+                        mathyCount = mathyCount + 1
+                    End If
+                Next i
+                If mathyCount >= letterChars Then equationHeavy = True
+            End If
+            For i = 1 To tokenTotal
+                Set m = matches(i - 1)
+                If tokenExcluded(i) Then
+                    QCAA_CountExcludedToken tokenStarts(i), tokenEnds(i)
+                ElseIf equationHeavy And QCAA_IsSingleLetterVariable(m.Value) Then
+                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
+                ElseIf QCAA_IsMathVariableToken(paraText, m.FirstIndex + 1, m.Value) Then
+                    ' "x² + y² = z²" and "πr²": the letter is part of the
+                    ' equation, so it is not a word.
+                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
+                ElseIf QCAA_TokenIsOrdinalSuffix(paraText, m.FirstIndex, m.Value) Then
+                    ' "3rd" is a number, so its "rd" is not a word.
+                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
+                Else
+                    count = count + 1
+                    If inTable Then
+                        QCAA_TableWords = QCAA_TableWords + 1
+                    Else
+                        QCAA_BodyWords = QCAA_BodyWords + 1
+                    End If
+                End If
+            Next i
+        End If
+    Next para
+    QCAA_TextBoxWordsCount = QCAA_CountTextBoxWords(doc)
+    QCAA_NoteWordsCount = QCAA_CountNoteWords(doc)
+    QCAA_CountIncludedWords = count + QCAA_TextBoxWordsCount + QCAA_NoteWordsCount
+End Function
+
+Public Function QCAA_IsSingleLetterVariable(ByVal tok As String) As Boolean
+    If Len(tok) <> 1 Then Exit Function
+    If Not QCAA_IsLetterChar(tok) Then Exit Function
+    Select Case LCase$(tok)
+        Case "a", "i"
+            ' English words, not variables.
+            QCAA_IsSingleLetterVariable = False
+        Case Else
+            QCAA_IsSingleLetterVariable = True
+    End Select
+End Function
+
+Public Function QCAA_TokenIsOrdinalSuffix(ByVal paraText As String, _
+                                          ByVal firstIndexZeroBased As Long, _
+                                          ByVal tok As String) As Boolean
+    QCAA_TokenIsOrdinalSuffix = False
+    If Len(tok) <> 2 Then Exit Function
+    Select Case LCase$(tok)
+        Case "st", "nd", "rd", "th"
+        Case Else
+            Exit Function
+    End Select
+    If firstIndexZeroBased < 1 Then Exit Function
+    If QCAA_IsDigit(Mid$(paraText, firstIndexZeroBased, 1)) Then QCAA_TokenIsOrdinalSuffix = True
+End Function
+
+Public Function QCAA_IsMathVariableToken(ByVal paraText As String, _
+                                          ByVal posOneBased As Long, _
+                                          ByVal tok As String) As Boolean
+    ' "x²", "y²" and the "r²" of "πr²" are variables in an equation, not
+    ' words. Superscript digits are word joiners, so the token arrives here as
+    ' two characters ("x" plus "²"), which is what makes it recognisable.
+    ' A unit with a power ("m²") is excluded as well, which matches the rule
+    ' that a measurement is a number, not a word.
+    Dim i As Long
+    Dim code As Long
+    Dim before As String
+    Dim after As String
+    QCAA_IsMathVariableToken = False
+    If Len(tok) = 0 Then Exit Function
+    code = AscW(Left$(tok, 1))
+    If code < 0 Then code = code + 65536
+    If code >= 48 And code <= 57 Then Exit Function
+    If Len(tok) > 1 Then
+        For i = 2 To Len(tok)
+            code = AscW(Mid$(tok, i, 1))
+            If code < 0 Then code = code + 65536
+            Select Case code
+                Case 185, 178, 179, 8304, 8308, 8309, 8310, 8311, 8312, 8313
+                Case Else
+                    Exit Function
+            End Select
+        Next i
+        QCAA_IsMathVariableToken = True
+        Exit Function
+    End If
+    If posOneBased > 1 Then before = Mid$(paraText, posOneBased - 1, 1)
+    after = Mid$(paraText, posOneBased + 1, 1)
+    If after = "^" Then
+        QCAA_IsMathVariableToken = True
+        Exit Function
+    End If
+    If Len(before) > 0 Then
+        code = AscW(before)
+        If code < 0 Then code = code + 65536
+        ' Greek letters sitting in front of a variable ("πr").
+        If (code >= 945 And code <= 969) Or (code >= 913 And code <= 937) Then
+            QCAA_IsMathVariableToken = True
+        End If
+    End If
+End Function
+
+Public Function QCAA_CountIncludedWordsBeforePosition(ByVal doc As Document, ByVal stopPos As Long) As Long
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim regex As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim tokenStart As Long
+    Dim tokenEnd As Long
+    Dim count As Long
+    Dim letterChars As Long
+    Dim mathy As Long
+    Dim equationHeavy As Boolean
+    Dim i As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = True
+        .IgnoreCase = True
+        .pattern = QCAA_WordPattern
+    End With
+    count = 0
+    For Each para In mainStory.Paragraphs
+        If para.Range.Start >= stopPos Then Exit For
+        paraText = QCAA_CountText(para.Range.text)
+        ' The same three per-token rules as QCAA_CountIncludedWords, so this
+        ' count keeps agreeing with the headline count on equation-heavy text.
+        equationHeavy = False
+        If QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then
+            letterChars = 0
+            mathy = 0
+            For i = 1 To Len(paraText)
+                If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
+                    letterChars = letterChars + 1
+                ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
+                    mathy = mathy + 1
+                End If
+            Next i
+            If mathy >= letterChars Then equationHeavy = True
+        End If
+        If regex.Test(paraText) Then
+            Set matches = regex.Execute(paraText)
+            For Each m In matches
+                tokenStart = para.Range.Start + m.FirstIndex
+                tokenEnd = tokenStart + m.Length
+                If tokenStart >= stopPos Then Exit For
+                If Not QCAA_IsRangeOverlappingExcluded(tokenStart, tokenEnd) Then
+                    If Not (equationHeavy And QCAA_IsSingleLetterVariable(m.value)) Then
+                        If Not QCAA_TokenIsOrdinalSuffix(paraText, m.FirstIndex, m.value) Then
+                            If Not QCAA_IsMathVariableToken(paraText, m.FirstIndex + 1, m.value) Then
+                                count = count + 1
+                            End If
+                        End If
+                    End If
+                End If
+            Next m
+        End If
+    Next para
+    QCAA_CountIncludedWordsBeforePosition = count + QCAA_CountTextBoxWords(doc) + QCAA_CountNoteWords(doc)
+End Function
+
+Public Function QCAA_CountTextBoxWords(ByVal doc As Document) As Long
+    ' Counts text boxes anchored in the main story only, so banners and other
+    ' page furniture sitting in headers and footers are not counted.
+    Dim shp As Shape
+    Dim i As Long
+    Dim count As Long
+    On Error Resume Next
+    For i = 1 To doc.Shapes.Count
+        Err.Clear
+        Set shp = doc.Shapes(i)
+        If Err.Number = 0 Then
+            If shp.TextFrame.HasText Then
+                count = count + QCAA_WordCountInText(shp.TextFrame.TextRange.text)
+            End If
+            If shp.Type = msoGroup Then
+                count = count + QCAA_CountGroupText(shp)
+            End If
+        Else
+            Err.Clear
+        End If
+    Next i
+    On Error GoTo 0
+    QCAA_CountTextBoxWords = count
+End Function
+
+Public Function QCAA_CountGroupText(ByVal shp As Shape) As Long
+    Dim child As Shape
+    Dim i As Long
+    Dim count As Long
+    On Error Resume Next
+    For i = 1 To shp.GroupItems.Count
+        Set child = shp.GroupItems(i)
+        If Err.Number = 0 Then
+            If child.TextFrame.HasText Then count = count + QCAA_WordCountInText(child.TextFrame.TextRange.text)
+        Else
+            Err.Clear
+        End If
+    Next i
+    On Error GoTo 0
+    QCAA_CountGroupText = count
+End Function
+
+Public Function QCAA_WordCountInText(ByVal txt As String) As Long
+    ' Pattern word count that skips web links and citation-only paragraphs.
+    Dim words As Object
+    Dim urls As Object
+    Dim m As Object
+    Dim u As Object
+    Dim count As Long
+    Dim inside As Boolean
+    If Len(txt) = 0 Then Exit Function
+    If QCAA_TextLooksLikeCitation(txt) Then Exit Function
+    QCAA_InitPattern
+    Set words = QCAA_Regex(QCAA_WordPattern)
+    Set urls = QCAA_Regex("(https?://|www\.)[^\s<>]+")
+    If Not words.Test(txt) Then Exit Function
+    For Each m In words.Execute(txt)
+        inside = False
+        If urls.Test(txt) Then
+            For Each u In urls.Execute(txt)
+                If m.FirstIndex < u.FirstIndex + u.Length And m.FirstIndex + m.Length > u.FirstIndex Then
+                    inside = True
+                    Exit For
+                End If
+            Next u
+        End If
+        If Not inside Then count = count + 1
+    Next m
+    QCAA_WordCountInText = count
+End Function
+
+Public Sub QCAA_AddSpecificFieldExclusions(ByVal doc As Document)
+    Dim fld As Field
+    Dim cc As ContentControl
+    Dim startPos As Long
+    Dim endPos As Long
+    Dim codeText As String
+    On Error Resume Next
+    For Each fld In doc.Fields
+        Err.Clear
+        codeText = ""
+        codeText = UCase$(fld.code.text)
+        If QCAA_IsBibliographyFieldCode(codeText) Then
+            ' Inserted automatically by EndNote, Zotero or Word, often with no
+            ' "References" heading above it, so the field itself is excluded.
+            startPos = fld.Result.Start
+            endPos = fld.Result.End
+            If endPos > startPos Then
+                QCAA_AddRange startPos, endPos, "Bibliography field", "Major"
+            End If
+        ElseIf QCAA_IsCitationFieldObject(fld) Then
+            startPos = fld.Result.Start
+            endPos = fld.Result.End
+            If endPos > startPos Then
+                QCAA_AddRange startPos, endPos, "Live Word citation field", "CitationField"
+            End If
+        End If
+        Err.Clear
+    Next fld
+    For Each cc In doc.ContentControls
+        If QCAA_TextLooksLikeCitation(cc.Range.text) Then
+            startPos = cc.Range.Start
+            endPos = cc.Range.End
+            If endPos > startPos Then
+                QCAA_AddRange startPos, endPos, "Live citation content control", "CitationField"
+            End If
+        End If
+        Err.Clear
+    Next cc
+    On Error GoTo 0
+End Sub
+
+Public Function QCAA_IsBibliographyFieldCode(ByVal codeText As String) As Boolean
+    codeText = UCase$(codeText)
+    If InStr(1, codeText, "REFLIST", vbTextCompare) > 0 Then
+        QCAA_IsBibliographyFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "ZOTERO_BIBL", vbTextCompare) > 0 Then
+        QCAA_IsBibliographyFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "BIBLIOGRAPHY", vbTextCompare) > 0 Then
+        QCAA_IsBibliographyFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "EN.BIBL", vbTextCompare) > 0 Then
+        QCAA_IsBibliographyFieldCode = True
+        Exit Function
+    End If
+    QCAA_IsBibliographyFieldCode = False
+End Function
+
+Public Function QCAA_IsCitationFieldObject(ByVal fld As Field) As Boolean
+    Dim codeText As String
+    Dim resultText As String
+    On Error GoTo SafeExit
+    codeText = UCase$(fld.code.text)
+    resultText = fld.Result.text
+    If QCAA_IsCitationFieldCode(codeText) Then
+        QCAA_IsCitationFieldObject = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "ADDIN", vbTextCompare) > 0 Then
+        If QCAA_TextLooksLikeCitation(resultText) Then
+            QCAA_IsCitationFieldObject = True
+            Exit Function
+        End If
+    End If
+    QCAA_IsCitationFieldObject = False
+    Exit Function
+SafeExit:
+    QCAA_IsCitationFieldObject = False
+End Function
+
+Public Function QCAA_IsCitationFieldCode(ByVal codeText As String) As Boolean
+    codeText = UCase$(codeText)
+    If InStr(1, codeText, "CITATION", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "CSL_CITATION", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "ZOTERO_ITEM", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "ZOTERO", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "MENDELEY", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "EN.CITE", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    If InStr(1, codeText, "ENDNOTE", vbTextCompare) > 0 Then
+        QCAA_IsCitationFieldCode = True
+        Exit Function
+    End If
+    QCAA_IsCitationFieldCode = False
+End Function
+
+Public Function QCAA_TextLooksLikeCitation(ByVal txt As String) As Boolean
+    Dim regex As Object
+    Dim cleanText As String
+    cleanText = QCAA_CleanParagraphText(txt)
+    cleanText = Trim$(cleanText)
+    If Len(cleanText) < 6 Then
+        QCAA_TextLooksLikeCitation = False
+        Exit Function
+    End If
+    If Len(cleanText) > 260 Then
+        QCAA_TextLooksLikeCitation = False
+        Exit Function
+    End If
+    If Left$(cleanText, 1) <> "(" Or Right$(cleanText, 1) <> ")" Then
+        QCAA_TextLooksLikeCitation = False
+        Exit Function
+    End If
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = False
+        .IgnoreCase = True
+        .pattern = "\b((19|20)\d{2}|n\.d\.)\b"
+    End With
+    QCAA_TextLooksLikeCitation = regex.Test(cleanText)
+End Function
+
+Public Function QCAA_ParagraphContainsFields(ByVal para As Paragraph) As Boolean
+    On Error GoTo SafeExit
+    QCAA_ParagraphContainsFields = (para.Range.Fields.count > 0)
+    Exit Function
+SafeExit:
+    QCAA_ParagraphContainsFields = False
+End Function
+
+Public Function QCAA_HighlightCitationFieldsDirectly(ByVal doc As Document) As Long
+    Dim fld As Field
+    Dim cc As ContentControl
+    Dim count As Long
+    Dim oldDoc As Document
+    Dim oldShowFieldCodes As Boolean
+    On Error Resume Next
+    Set oldDoc = ActiveDocument
+    oldShowFieldCodes = False
+    oldShowFieldCodes = ActiveWindow.View.ShowFieldCodes
+    Err.Clear
+    doc.Activate
+    ActiveWindow.View.ShowFieldCodes = False
+    count = 0
+    For Each fld In doc.Fields
+        If QCAA_IsCitationFieldObject(fld) Then
+            fld.Result.HighlightColorIndex = wdYellow
+            fld.Result.Shading.BackgroundPatternColor = wdColorYellow
+            count = count + 1
+        End If
+        Err.Clear
+    Next fld
+    For Each cc In doc.ContentControls
+        If QCAA_TextLooksLikeCitation(cc.Range.text) Then
+            cc.Range.HighlightColorIndex = wdYellow
+            cc.Range.Shading.BackgroundPatternColor = wdColorYellow
+            count = count + 1
+        End If
+        Err.Clear
+    Next cc
+    If Not oldDoc Is Nothing Then oldDoc.Activate
+    ' Restore the user's field-code setting instead of leaving it changed.
+    ActiveWindow.View.ShowFieldCodes = oldShowFieldCodes
+    On Error GoTo 0
+    QCAA_HighlightCitationFieldsDirectly = count
+End Function
+
+Public Sub QCAA_AddEquationExclusions(ByVal doc As Document)
+    Dim eq As oMath
+    Dim ils As InlineShape
+    Dim progID As String
+    On Error Resume Next
+    For Each eq In doc.OMaths
+        QCAA_AddRange eq.Range.Start, eq.Range.End, "Equation", "Major"
+        Err.Clear
+    Next eq
+    For Each ils In doc.InlineShapes
+        progID = ""
+        progID = ils.OLEFormat.progID
+        If InStr(1, progID, "Equation", vbTextCompare) > 0 Then
+            QCAA_AddRange ils.Range.Start, ils.Range.End, "Equation", "Major"
+        End If
+        Err.Clear
+    Next ils
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_AddDeletedTextExclusions(ByVal doc As Document)
+    ' Struck-through (rejected) and hidden text is not part of the response
+    ' that is marked, so it is excluded before counting.
+    Dim rng As Range
+    Dim hit As Range
+    Dim searchRng As Range
+    Dim finder As Object
+    Dim hits As Long
+    On Error Resume Next
+    Set searchRng = doc.StoryRanges(wdMainTextStory)
+    Do While Not searchRng Is Nothing
+        hits = 0
+        Set rng = searchRng.Duplicate
+        With rng.Find
+            .ClearFormatting
+            .Text = ""
+            .Replacement.Text = ""
+            .Forward = True
+            .Wrap = wdFindStop
+            .MatchWildcards = False
+            .Font.StrikeThrough = True
+            Do While .Execute
+                Set hit = rng.Duplicate
+                QCAA_AddRange hit.Start, hit.End, "Struck-through text", "Major"
+                QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(hit.Text)
+                hits = hits + 1
+                If hits > 50000 Then Exit Do
+                rng.Collapse 0
+            Loop
+        End With
+        Err.Clear
+        Set searchRng = searchRng.NextStoryRange
+    Loop
+    Set searchRng = doc.StoryRanges(wdMainTextStory)
+    Do While Not searchRng Is Nothing
+        hits = 0
+        Set rng = searchRng.Duplicate
+        With rng.Find
+            .ClearFormatting
+            .Text = ""
+            .Replacement.Text = ""
+            .Forward = True
+            .Wrap = wdFindStop
+            .MatchWildcards = False
+            .Font.Hidden = True
+            Do While .Execute
+                Set hit = rng.Duplicate
+                QCAA_AddRange hit.Start, hit.End, "Hidden text", "Major"
+                QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(hit.Text)
+                hits = hits + 1
+                If hits > 50000 Then Exit Do
+                rng.Collapse 0
+            Loop
+        End With
+        Err.Clear
+        Set searchRng = searchRng.NextStoryRange
+    Loop
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_AddTableCaptionExclusions(ByVal doc As Document)
+    ' Captions are visual elements under the QCAA rules, whether they sit
+    ' above a table, under a figure, or anywhere else in the response.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim cleanText As String
+    Dim rawText As String
+    Dim endsWithStop As Boolean
+    Dim isCaption As Boolean
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    For Each para In mainStory.Paragraphs
+        rawText = QCAA_CleanParagraphText(para.Range.text)
+        cleanText = QCAA_NormaliseHeadingText(para.Range.text)
+        endsWithStop = (Right$(Trim$(rawText), 1) = ".")
+        isCaption = False
+        If QCAA_IsCaptionStyleParagraph(para) Then
+            isCaption = True
+        ElseIf Not QCAA_IsHeadingStyleParagraph(para) Then
+            ' A line in a heading style is a heading, not a caption, even when
+            ' its wording looks like one ("Table of results by site").
+            If QCAA_IsSourceOrBylineText(rawText) Or _
+               QCAA_IsTableOrFigureCaption(cleanText, endsWithStop) Then
+                isCaption = True
+            End If
+        End If
+        If isCaption Then
+            ' Test containment before adding the range: after adding, the
+            ' range always contains itself and every caption would be skipped.
+            ' Only count it towards the worst case when it is not already
+            ' inside an excluded section, or the contents heading and reference
+            ' list would inflate the worst-case figure.
+            If Not QCAA_IsInsideExistingMajorRange(para.Range.Start, para.Range.End) Then
+                QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(cleanText)
+            End If
+            QCAA_AddRange para.Range.Start, para.Range.End, "Table/Figure caption", "Major"
+        End If
+    Next para
+End Sub
+
+Public Function QCAA_IsCaptionStyleParagraph(ByVal para As Paragraph) As Boolean
+    ' Word's own Caption style is used only for captions, so it is definitive.
+    Dim styleName As String
+    On Error Resume Next
+    styleName = LCase$(Trim$(CStr(para.Range.Style.NameLocal)))
+    On Error GoTo 0
+    QCAA_IsCaptionStyleParagraph = (Left$(styleName, 7) = "caption")
+End Function
+
+Public Function QCAA_IsHeadingStyleParagraph(ByVal para As Paragraph) As Boolean
+    ' Only the style is inspected: a bold, short, full-stop-less caption reads
+    ' like a heading under the layout tests, so those must not veto captions.
+    Dim styleName As String
+    On Error Resume Next
+    styleName = LCase$(Trim$(CStr(para.Range.Style.NameLocal)))
+    On Error GoTo 0
+    QCAA_IsHeadingStyleParagraph = (Left$(styleName, 7) = "heading")
+End Function
+
+Public Function QCAA_IsSourceOrBylineText(ByVal rawText As String) As Boolean
+    ' "Source: raw data from trial 2" and "Photo by E. Carroll" are visual
+    ' elements. A prose sentence that happens to start with "By" is not, so
+    ' the name after "by" must be capitalised and the line must be short.
+    Dim clean As String
+    QCAA_IsSourceOrBylineText = False
+    clean = Trim$(rawText)
+    If Len(clean) = 0 Then Exit Function
+    If QCAA_TextWordCount(clean) > 14 Then Exit Function
+    If QCAA_Regex("^(source|adapted from|reproduced from|data from)\s*[:\-" & ChrW(8211) & ChrW(8212) & "]\s*\S").Test(LCase$(clean)) Then
+        QCAA_IsSourceOrBylineText = True
+        Exit Function
+    End If
+    If QCAA_Regex("^((words|written|illustration|illustrated|photo|photos|image|images|drawing|diagram)\s+by|by)\s+[A-Z]").Test(clean) Then
+        QCAA_IsSourceOrBylineText = True
+    End If
+End Function
+
+Public Function QCAA_CaptionLabelPattern() As String
+    ' The single-letter branch is for labels such as "Figure A" or "Table b".
+    ' It must not match the first letter of the next word: a heading like
+    ' "Table with citations inside" used to be read as the caption "Table w".
+    QCAA_CaptionLabelPattern = "^(table|figure|fig|map|diagram|chart|plate|graph|photo|image)\s*" & _
+                               "(\d+([.\-]\d+)*|[ivxlc]+|[a-z](?![a-z]))"
+End Function
+
+Public Function QCAA_IsTableOrFigureCaption(ByVal cleanText As String, _
+                                            Optional ByVal endsWithFullStop As Boolean = False) As Boolean
+    ' A caption is a short label: keyword, number or letter, then the caption
+    ' text ("Table 1, Raw and processed results."). A body sentence that
+    ' merely starts with "Table 2" ("Table 2 shows the mean rate.") is not a
+    ' caption.
+    Dim clean As String
+    clean = Trim$(LCase$(cleanText))
+    If Len(clean) = 0 Then Exit Function
+    If QCAA_TextWordCount(clean) > 25 Then Exit Function
+    ' Two or more sentence stops means prose, not a caption.
+    If QCAA_Regex("[.!?]\s+[a-z0-9]").Test(clean) Then Exit Function
+    If Not QCAA_Regex(QCAA_CaptionLabelPattern()).Test(clean) Then Exit Function
+    ' A separator after the label makes it a caption beyond doubt.
+    If QCAA_Regex(QCAA_CaptionLabelPattern() & "\s*[,.:;\-" & Chr(150) & Chr(151) & "]\s*\S").Test(clean) Then
+        QCAA_IsTableOrFigureCaption = True
+        Exit Function
+    End If
+    ' No separator: accept only a short label line that does not read on as a
+    ' sentence ("Table 1 Raw and processed results").
+    If endsWithFullStop Then Exit Function
+    If QCAA_TextWordCount(clean) > 14 Then Exit Function
+    If QCAA_Regex("(shows|illustrates|indicates|demonstrates|depicts|compares|" & _
+                  "summarises|summarizes|presents|outlines|explains|details|" & _
+                  "gives|lists|contains|charts)\b").Test(clean) Then Exit Function
+    QCAA_IsTableOrFigureCaption = True
+End Function
+
+Public Sub QCAA_AddContentsParagraphExclusions(ByVal doc As Document)
+    Dim ranges As Collection
+    Dim item As Variant
+    Dim rng As Range
+    Set ranges = QCAA_GetContentsParagraphRanges(doc)
+    For Each item In ranges
+        Set rng = item
+        QCAA_AddRange rng.Start, rng.End, "Contents / Table of Contents", "Major"
+    Next item
+End Sub
+
+Public Function QCAA_GetContentsParagraphRanges(ByVal doc As Document) As Collection
+    Dim ranges As Collection
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim cleanText As String
+    Dim foundStart As Boolean
+    Dim startPos As Long
+    Dim checkedAfterStart As Long
+    Set ranges = New Collection
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    foundStart = False
+    checkedAfterStart = 0
+    For Each para In mainStory.Paragraphs
+        cleanText = QCAA_NormaliseHeadingText(para.Range.text)
+        If Not foundStart Then
+            If QCAA_IsContentsHeading(cleanText) Or QCAA_IsTOCStyleParagraph(para) Then
+                foundStart = True
+                startPos = para.Range.Start
+                checkedAfterStart = 0
+                ranges.Add doc.Range(para.Range.Start, para.Range.End)
+            End If
+        Else
+            checkedAfterStart = checkedAfterStart + 1
+            If checkedAfterStart > 80 Then Exit For
+            If para.Range.Start > startPos + 25000 Then Exit For
+            If QCAA_IsLikelyContentsParagraph(para) Or QCAA_IsBlankOrPageBreakParagraph(para) Then
+                ranges.Add doc.Range(para.Range.Start, para.Range.End)
+            Else
+                Exit For
+            End If
+        End If
+    Next para
+    Set QCAA_GetContentsParagraphRanges = ranges
+End Function
+
+Public Function QCAA_IsContentsHeading(ByVal cleanText As String) As Boolean
+    cleanText = Trim$(LCase$(cleanText))
+    Select Case cleanText
+        Case "contents", "table of contents", "contents page", _
+             "list of figures", "list of tables", "figures", "tables"
+            QCAA_IsContentsHeading = True
+            Exit Function
+    End Select
+    QCAA_IsContentsHeading = False
+End Function
+
+Public Function QCAA_IsTOCStyleParagraph(ByVal para As Paragraph) As Boolean
+    Dim styleName As String
+    On Error Resume Next
+    styleName = CStr(para.Range.Style.NameLocal)
+    On Error GoTo 0
+    styleName = LCase$(Trim$(styleName))
+    If Left$(styleName, 3) = "toc" Then
+        QCAA_IsTOCStyleParagraph = True
+    Else
+        QCAA_IsTOCStyleParagraph = False
+    End If
+End Function
+
+Public Function QCAA_IsBlankOrPageBreakParagraph(ByVal para As Paragraph) As Boolean
+    Dim txt As String
+    txt = QCAA_CountText(para.Range.text)
+    txt = Replace(txt, Chr(13), "")
+    txt = Replace(txt, Chr(7), "")
+    txt = Replace(txt, Chr(11), "")
+    txt = Replace(txt, Chr(12), "")
+    txt = Replace(txt, vbTab, "")
+    txt = Replace(txt, Chr(160), "")
+    txt = Trim$(txt)
+    QCAA_IsBlankOrPageBreakParagraph = (Len(txt) = 0)
+End Function
+
+Public Function QCAA_IsLikelyContentsParagraph(ByVal para As Paragraph) As Boolean
+    Dim rawText As String
+    Dim cleanText As String
+    Dim wordCount As Long
+    rawText = QCAA_CountText(para.Range.text)
+    cleanText = QCAA_CleanParagraphText(rawText)
+    cleanText = Trim$(cleanText)
+    If Len(cleanText) = 0 Then
+        QCAA_IsLikelyContentsParagraph = True
+        Exit Function
+    End If
+    If QCAA_IsTOCStyleParagraph(para) Then
+        QCAA_IsLikelyContentsParagraph = True
+        Exit Function
+    End If
+    If InStr(1, cleanText, "..", vbTextCompare) > 0 And QCAA_EndsWithPageNumber(cleanText) Then
+        QCAA_IsLikelyContentsParagraph = True
+        Exit Function
+    End If
+    If InStr(rawText, vbTab) > 0 And QCAA_EndsWithPageNumber(cleanText) Then
+        QCAA_IsLikelyContentsParagraph = True
+        Exit Function
+    End If
+    wordCount = QCAA_TextWordCount(cleanText)
+    If wordCount <= 12 And QCAA_EndsWithPageNumber(cleanText) Then
+        QCAA_IsLikelyContentsParagraph = True
+        Exit Function
+    End If
+    QCAA_IsLikelyContentsParagraph = False
+End Function
+
+Public Function QCAA_EndsWithPageNumber(ByVal txt As String) As Boolean
+    ' Reads back from the end of the text to the last run of digits. No
+    ' Replace/Split loops, so it cannot stall on odd whitespace.
+    Dim i As Long
+    Dim ch As String
+    Dim digits As String
+    txt = Trim$(txt)
+    If Len(txt) = 0 Then Exit Function
+    For i = Len(txt) To 1 Step -1
+        ch = Mid$(txt, i, 1)
+        If QCAA_IsDigit(ch) Then
+            digits = ch & digits
+        ElseIf ch = "." Or ch = "-" Or ch = " " Or ch = Chr(160) Then
+            If Len(digits) > 0 Then Exit For
+        Else
+            Exit Function
+        End If
+    Next i
+    QCAA_EndsWithPageNumber = (Len(digits) > 0)
+End Function
+
+Public Sub QCAA_AddNamedSectionExclusions(ByVal doc As Document)
+    ' Single pass over the paragraphs: opening a second paragraph enumerator
+    ' inside the first (the old FindSectionEnd helper) makes Word hang.
+    '
+    ' Section heads are only trusted when they look like a heading, sit in the
+    ' last part of the document and are short. Without that guard a body
+    ' sentence such as "References made to the data..." removed the rest of
+    ' the response from the count.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim cleanText As String
+    Dim abstractStart As Long
+    Dim abstractActive As Boolean
+    Dim abstractWords As Long
+    Dim previousBlank As Boolean
+    Dim paraWords As Long
+    Dim paraIndex As Long
+    Dim refEnd As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    abstractActive = False
+    abstractStart = 0
+    For Each para In mainStory.Paragraphs
+        paraIndex = paraIndex + 1
+        If paraIndex Mod 100 = 0 Then DoEvents
+        cleanText = QCAA_NormaliseHeadingText(para.Range.text)
+        paraWords = QCAA_TextWordCount(cleanText)
+        If abstractActive Then
+            ' The abstract ends at the next heading, at a long paragraph or at
+            ' a blank line once enough abstract text has been read. The old
+            ' 20000-character cap could swallow the whole response when the
+            ' abstract was followed by plain body text.
+            If QCAA_IsHeadingParagraph(para) Or QCAA_IsReferenceHeading(cleanText) Or _
+               QCAA_IsAppendixHeading(cleanText) Or paraWords > 60 Or _
+               (para.Range.Start - abstractStart) > 3000 Or _
+               (previousBlank And abstractWords >= 40) Then
+                QCAA_AddRange abstractStart, para.Range.Start, "Abstract", "Major"
+                abstractActive = False
+            Else
+                abstractWords = abstractWords + paraWords
+            End If
+        End If
+        If Not abstractActive Then
+            If Not QCAA_IsLikelyContentsParagraph(para) And Not QCAA_IsTOCStyleParagraph(para) Then
+                If QCAA_IsAbstractHeading(cleanText) Then
+                    abstractStart = para.Range.Start
+                    abstractWords = 0
+                    abstractActive = True
+                ElseIf QCAA_IsReferenceHeading(cleanText) Then
+                    If QCAA_IsTerminalSectionHeading(para, cleanText, mainStory) Then
+                        If QCAA_FollowingLooksBibliographic(doc, para.Range.End, mainStory.End) Then
+                            ' 60 rather than 120 characters: a short response
+                            ' with two reference entries ends inside 120 and
+                            ' used to keep its whole reference list.
+                            If mainStory.End - para.Range.Start > 60 Then
+                                ' An appendix placed after the reference list
+                                ' is a separate section: the reference range
+                                ' must stop where the appendix starts.
+                                refEnd = QCAA_FindAppendixStart(doc, para.Range.End, mainStory.End)
+                                QCAA_AddRange para.Range.Start, refEnd, "Reference list / bibliography", "Major"
+                                If refEnd < mainStory.End Then
+                                    QCAA_AddRange refEnd, mainStory.End, "Appendix / appendices", "Major"
+                                End If
+                                Exit For
+                            End If
+                        End If
+                    End If
+                ElseIf QCAA_IsAppendixHeading(cleanText) Then
+                    If QCAA_IsTerminalSectionHeading(para, cleanText, mainStory) Then
+                        If mainStory.End - para.Range.Start > 60 Then
+                            QCAA_AddRange para.Range.Start, mainStory.End, "Appendix / appendices", "Major"
+                            Exit For
+                        End If
+                    End If
+                End If
+            End If
+        End If
+        previousBlank = (Len(Trim$(QCAA_CleanParagraphText(para.Range.text))) = 0)
+    Next para
+    If abstractActive Then
+        QCAA_AddRange abstractStart, mainStory.End, "Abstract", "Major"
+    End If
+End Sub
+
+Public Sub QCAA_AddTrailingReferenceExclusions(ByVal doc As Document)
+    ' A reference list with no heading above it used to be counted in full.
+    ' Keeping only the last unbroken run of reference-like paragraphs at the
+    ' end of the response marks it without needing a heading. Two entries are
+    ' required and at least one must be unmistakable, so two body paragraphs
+    ' that happen to quote a link are not removed.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim cleanText As String
+    Dim runStart As Long
+    Dim runEnd As Long
+    Dim runCount As Long
+    Dim runStrong As Long
+    Dim paraIndex As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    runStart = 0
+    runEnd = 0
+    runCount = 0
+    runStrong = 0
+    For Each para In mainStory.Paragraphs
+        paraIndex = paraIndex + 1
+        If paraIndex Mod 100 = 0 Then DoEvents
+        cleanText = QCAA_CleanParagraphText(para.Range.text)
+        If Len(cleanText) = 0 Then
+            ' Blank lines between entries are allowed; the run continues.
+        ElseIf QCAA_LooksLikeReferenceEntry(cleanText) And Not QCAA_IsHeadingParagraph(para) Then
+            If runCount = 0 Then runStart = para.Range.Start
+            runEnd = para.Range.End
+            runCount = runCount + 1
+            If QCAA_IsStrongReferenceEntry(cleanText) Then runStrong = runStrong + 1
+        Else
+            runStart = 0
+            runEnd = 0
+            runCount = 0
+            runStrong = 0
+        End If
+    Next para
+    If runCount >= 2 And runStrong >= 1 Then
+        If runEnd - runStart > 40 Then
+            QCAA_AddRange runStart, runEnd, "Trailing reference list", "Major"
+        End If
+    End If
+End Sub
+
+Public Function QCAA_FindAppendixStart(ByVal doc As Document, _
+                                       ByVal fromPos As Long, _
+                                       ByVal defaultEnd As Long) As Long
+    ' Returns the start of the first appendix heading after fromPos, or
+    ' defaultEnd when the reference list really does run to the end.
+    Dim para As Paragraph
+    Dim cleanText As String
+    QCAA_FindAppendixStart = defaultEnd
+    For Each para In doc.StoryRanges(wdMainTextStory).Paragraphs
+        If para.Range.Start >= fromPos Then
+            cleanText = QCAA_NormaliseHeadingText(para.Range.text)
+            If QCAA_IsAppendixHeading(cleanText) Then
+                If QCAA_TextWordCount(cleanText) <= 6 Then
+                    QCAA_FindAppendixStart = para.Range.Start
+                    Exit Function
+                End If
+            End If
+        End If
+    Next para
+End Function
+
+Public Function QCAA_LooksLikeReferenceEntry(ByVal txt As String) As Boolean
+    ' Deliberately biased towards "is a reference": a missed entry costs 30 to
+    ' 80 words, a wrongly excluded prose paragraph costs about 20.
+    Dim clean As String
+    QCAA_LooksLikeReferenceEntry = False
+    clean = Trim$(txt)
+    If Len(clean) < 8 Then Exit Function
+    If Len(clean) > 400 Then Exit Function
+    If QCAA_Regex("(https?://|www\.|doi\.org/|doi:\s*10\.)").Test(clean) Then
+        ' A short line carrying a link is an entry; running prose that quotes
+        ' a link runs to several sentences.
+        If QCAA_SentenceEndCount(clean) <= 3 Then QCAA_LooksLikeReferenceEntry = True
+        Exit Function
+    End If
+    If QCAA_APAReferenceStart(clean) Then
+        QCAA_LooksLikeReferenceEntry = True
+        Exit Function
+    End If
+    If QCAA_Regex("\((19|20)\d{2}[a-z]?\)").Test(clean) Then
+        If QCAA_Regex("(Retrieved|Accessed|Available\s+(at|from)|ISBN|ISSN|Press|Journal|Vols?\.|Eds?\.|Trans\.)").Test(clean) Then
+            If QCAA_SentenceEndCount(clean) <= 4 Then QCAA_LooksLikeReferenceEntry = True
+        End If
+    End If
+End Function
+
+Public Function QCAA_IsStrongReferenceEntry(ByVal txt As String) As Boolean
+    Dim clean As String
+    QCAA_IsStrongReferenceEntry = False
+    clean = Trim$(txt)
+    If Len(clean) = 0 Then Exit Function
+    If QCAA_APAReferenceStart(clean) Then
+        QCAA_IsStrongReferenceEntry = True
+        Exit Function
+    End If
+    If QCAA_Regex("(retrieved|accessed|available\s+(at|from)|doi|isbn|issn|reprinted|revised)").Test(clean) Then
+        QCAA_IsStrongReferenceEntry = True
+        Exit Function
+    End If
+    If QCAA_Regex("(https?://|www\.)").Test(clean) Then
+        If QCAA_TextWordCount(clean) <= 8 Then
+            If Not QCAA_Regex("^(I|We|My|Our|It|This|That|They) ").Test(clean) Then
+                QCAA_IsStrongReferenceEntry = True
+            End If
+        End If
+    End If
+End Function
+
+Public Function QCAA_APAReferenceStart(ByVal txt As String) As Boolean
+    ' "Smith, J. (2020)." and "Australian Bureau of Statistics (2026)."
+    Dim capitalised As String
+    capitalised = "(\s+([A-Z][A-Za-z" & Chr(39) & "\-]+|of|the|and|for|in|on|at|to)){0,6}"
+    QCAA_APAReferenceStart = QCAA_Regex("^[A-Z][A-Za-z" & Chr(39) & "\-]+" & _
+                                        "((\s*,)?\s*[A-Z]\.)*" & capitalised & _
+                                        "\s*\((19|20)\d{2}[a-z]?\)").Test(txt)
+End Function
+
+Public Function QCAA_SentenceEndCount(ByVal txt As String) As Long
+    QCAA_SentenceEndCount = QCAA_Regex("[.!?](\s|$)").Execute(txt).count
+End Function
+
+Public Function QCAA_FollowingLooksBibliographic(ByVal doc As Document, _
+                                                 ByVal fromPos As Long, _
+                                                 ByVal storyEnd As Long) As Boolean
+    ' A reference heading is only believed when the text under it actually
+    ' looks like a reference list. Two lines carrying a year or a web address
+    ' is enough. Without this, a bold body line such as "References made to
+    ' the data" deleted the rest of the response from the count.
+    Dim span As Long
+    Dim region As String
+    Dim entries() As String
+    Dim i As Long
+    Dim hits As Long
+    Dim entry As String
+    Dim yearRegex As Object
+    QCAA_FollowingLooksBibliographic = False
+    span = storyEnd - fromPos
+    If span <= 0 Then Exit Function
+    If span > 4000 Then span = 4000
+    On Error Resume Next
+    region = doc.Range(fromPos, fromPos + span).text
+    On Error GoTo 0
+    If Len(region) = 0 Then Exit Function
+    Set yearRegex = QCAA_Regex("(19|20)\d{2}")
+    entries = Split(region, Chr(13))
+    For i = LBound(entries) To UBound(entries)
+        entry = Trim$(entries(i))
+        If Len(entry) > 8 Then
+            If yearRegex.Test(entry) Then
+                hits = hits + 1
+            ElseIf InStr(1, entry, "http", vbTextCompare) > 0 Then
+                hits = hits + 1
+            End If
+            If hits >= 2 Then
+                QCAA_FollowingLooksBibliographic = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+Public Function QCAA_IsTerminalSectionHeading(ByVal para As Paragraph, _
+                                              ByVal cleanText As String, _
+                                              ByVal mainStory As Range) As Boolean
+    ' A reference list or appendix only ever appears at the end of a response.
+    ' Requiring a late position, a short heading-shaped line and no closing
+    ' full stop stops a body sentence such as "Appendix A contains the data."
+    ' from deleting the rest of the document.
+    Dim span As Long
+    Dim wordCount As Long
+    Dim lastChar As String
+    QCAA_IsTerminalSectionHeading = False
+    span = mainStory.End - mainStory.Start
+    If span <= 0 Then Exit Function
+    ' 15% rather than 45%: in a short response the reference list can start a
+    ' quarter of the way down, and it was then counted in full. The heading
+    ' test and the "two reference-shaped lines follow" test still guard the
+    ' mid-document case.
+    If (para.Range.Start - mainStory.Start) < span * 0.15 Then Exit Function
+    wordCount = QCAA_TextWordCount(cleanText)
+    If wordCount = 0 Then Exit Function
+    If wordCount > 6 Then Exit Function
+    If Len(cleanText) > 90 Then Exit Function
+    lastChar = Right$(Trim$(cleanText), 1)
+    If lastChar = "." Or lastChar = "?" Or lastChar = "!" Then Exit Function
+    If QCAA_IsHeadingParagraph(para) Then
+        QCAA_IsTerminalSectionHeading = True
+        Exit Function
+    End If
+    ' A one or two word line at the end of the document is a heading even when
+    ' it carries no heading formatting.
+    If wordCount <= 2 Then QCAA_IsTerminalSectionHeading = True
+End Function
+Public Function QCAA_IsAbstractHeading(ByVal cleanText As String) As Boolean
+    cleanText = Trim$(LCase$(cleanText))
+    QCAA_IsAbstractHeading = (cleanText = "abstract")
+End Function
+
+Public Function QCAA_IsReferenceHeading(ByVal cleanText As String) As Boolean
+    cleanText = Trim$(LCase$(cleanText))
+    Select Case cleanText
+        Case "reference", "references", "reference list", "list of references", _
+             "bibliography", "works cited", "references cited", "literature cited", _
+             "works consulted", "sources", "source list"
+            QCAA_IsReferenceHeading = True
+            Exit Function
+    End Select
+    If QCAA_TextWordCount(cleanText) <= 3 Then
+        If Left$(cleanText, 10) = "references" Then
+            QCAA_IsReferenceHeading = True
+            Exit Function
+        End If
+        If Left$(cleanText, 14) = "reference list" Then
+            QCAA_IsReferenceHeading = True
+            Exit Function
+        End If
+        If Left$(cleanText, 12) = "bibliography" Then
+            QCAA_IsReferenceHeading = True
+            Exit Function
+        End If
+    End If
+    QCAA_IsReferenceHeading = False
+End Function
+
+Public Function QCAA_IsAppendixHeading(ByVal cleanText As String) As Boolean
+    cleanText = Trim$(LCase$(cleanText))
+    Select Case cleanText
+        Case "appendix", "appendixes", "appendices", "annex", "annexes", _
+             "annexure", "annexures", "attachment", "attachments"
+            QCAA_IsAppendixHeading = True
+            Exit Function
+    End Select
+    If QCAA_TextWordCount(cleanText) <= 3 Then
+        If Left$(cleanText, 9) = "appendix " Then
+            QCAA_IsAppendixHeading = True
+            Exit Function
+        End If
+        If Left$(cleanText, 6) = "annex " Then
+            QCAA_IsAppendixHeading = True
+            Exit Function
+        End If
+        If Left$(cleanText, 11) = "attachment " Then
+            QCAA_IsAppendixHeading = True
+            Exit Function
+        End If
+    End If
+    QCAA_IsAppendixHeading = False
+End Function
+
+Public Function QCAA_IsHeadingParagraph(ByVal para As Paragraph) As Boolean
+    Dim styleName As String
+    Dim txt As String
+    Dim wordCount As Long
+    Dim isBold As Boolean
+    Dim fontSize As Single
+    On Error Resume Next
+    styleName = CStr(para.Range.Style.NameLocal)
+    fontSize = para.Range.Font.Size
+    isBold = (para.Range.Font.Bold <> 0)
+    On Error GoTo 0
+    styleName = LCase$(Trim$(styleName))
+    txt = QCAA_CleanParagraphText(para.Range.text)
+    If Len(txt) = 0 Then
+        QCAA_IsHeadingParagraph = False
+        Exit Function
+    End If
+    If QCAA_IsTOCStyleParagraph(para) Or QCAA_IsLikelyContentsParagraph(para) Then
+        QCAA_IsHeadingParagraph = False
+        Exit Function
+    End If
+    If Left$(styleName, 7) = "heading" Then
+        QCAA_IsHeadingParagraph = True
+        Exit Function
+    End If
+    wordCount = QCAA_TextWordCount(txt)
+    If wordCount <= 10 And Len(txt) <= 120 Then
+        If Right$(txt, 1) <> "." Then
+            If isBold Or fontSize >= 13 Then
+                QCAA_IsHeadingParagraph = True
+                Exit Function
+            End If
+        End If
+    End If
+    QCAA_IsHeadingParagraph = False
+End Function
+
+Public Function QCAA_YearTokenPattern() As String
+    ' 2021, 2021a, n.d. and its spacing variants.
+    QCAA_YearTokenPattern = "(?:(?:19|20)\d{2}[a-z]?|n\.?\s*d\.?)"
+End Function
+
+Public Function QCAA_CitationNamePattern() As String
+    ' One name word: Smith, O'Brien, Queensland.
+    QCAA_CitationNamePattern = "[A-Z][A-Za-z" & Chr(39) & ChrW(8217) & "\-]+"
+End Function
+
+Public Function QCAA_CitationPagePattern() As String
+    QCAA_CitationPagePattern = "(?:\s*,\s*pp?\.?\s*\d+(?:\s*[-\" & ChrW(8211) & ChrW(8212) & "]\s*\d+)?)?"
+End Function
+
+Public Function QCAA_CitationPatterns() As Variant
+    ' Ordered cascade, ported from the Python version of this tool. The first
+    ' pattern to claim a stretch of text wins, so the specific shapes come
+    ' before the loose "capitalised text followed by a year" shapes.
+    '
+    ' Why so many: an APA in-text citation can be
+    '   (Smith, 2020)                              simple
+    '   (Smith & Jones, 2020, p. 4)                two authors with a page
+    '   (Smith et al., 2020)                       three or more authors
+    '   (Smith, 2019, 2020)                        same author, two years
+    '   (Smith, 2020; Jones, 2021)                 two sources at once
+    '   (Exposure Draft, n.d.)                     multi-word author, no date
+    '   (A Guide to All Schools in Brisbane, Queensland - Australian
+    '    Schools Directory, 2021)                  web page title as author
+    '   According to the AKG First Job to Future Career Report Australia
+    '    (n.d.), ...                               narrative form
+    ' and every one of these was previously counted as body text.
+    Dim nameP As String
+    Dim yr As String
+    Dim pageP As String
+    Dim pats(0 To 14) As String
+    nameP = QCAA_CitationNamePattern()
+    yr = QCAA_YearTokenPattern()
+    pageP = QCAA_CitationPagePattern()
+
+    ' 1. Author, year, page.
+    pats(0) = "\(\s*" & nameP & "(?:\s*,\s*" & nameP & ")*" & _
+              "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & _
+              "(?:\s+et\s+al\.?)?" & _
+              "\s*,\s*" & yr & "\s*,\s*pp?\.?\s*(?:\d+|[ivxlc]+)(?:\s*[-\" & ChrW(8211) & ChrW(8212) & "]\s*(?:\d+|[ivxlc]+))?\s*\)"
+    ' 2. Same author, several years.
+    pats(1) = "\(\s*" & nameP & "\s*,\s*" & yr & "(?:\s*,\s*" & yr & ")+\s*\)"
+    ' 3. Several sources separated by semicolons.
+    pats(2) = "\(\s*" & nameP & "(?:\s+(?:&|and)\s+" & nameP & ")?" & _
+              "(?:\s+et\s+al\.?)?" & "\s*,\s*" & yr & pageP & _
+              "(?:\s*;\s*" & nameP & "(?:\s+(?:&|and)\s+" & nameP & ")?" & _
+              "(?:\s+et\s+al\.?)?" & "\s*,\s*" & yr & pageP & ")+\s*\)"
+    ' 4. Secondary source: (Smith, 2020, as cited in Jones, 2021).
+    pats(3) = "\(\s*" & nameP & "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & _
+              "\s*,\s*" & yr & "\s*,?\s+as\s+cited\s+in\s+" & nameP & _
+              "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & "\s*,\s*" & yr & "\s*\)"
+    ' 5. Three or more authors listed in full.
+    pats(4) = "\(\s*" & nameP & "(?:\s*(?:,|&|and)\s*" & nameP & ")+" & _
+              "(?:\s*,?\s*&?\s*" & nameP & ")?" & _
+              "\s*,\s*" & yr & pageP & "\s*\)"
+    ' 6. Et al.
+    pats(5) = "\(\s*" & nameP & "\s+et\s+al\.?\s*,\s*" & yr & pageP & "\s*\)"
+    ' 7. Single-word author, no date.
+    pats(6) = "\(\s*" & nameP & "(?:\s+(?:&|and)\s+" & nameP & ")?" & _
+              "(?:\s+et\s+al\.?)?" & "\s*,\s*" & QCAA_YearTokenPattern() & pageP & "\s*\)"
+    ' 8. Multi-word author, no date: (Exposure Draft, n.d.).
+    pats(7) = "\(\s*" & nameP & "(?:\s+[A-Za-z][A-Za-z" & Chr(39) & ChrW(8217) & "\-]+){1,8}" & _
+              "\s*\.?\s*,\s*n\.?\s*d\.?" & pageP & "\s*\)"
+    ' 9. Plain (Author, year).
+    pats(8) = "\(\s*" & nameP & "\s*,\s*" & yr & pageP & "\s*\)"
+    ' 10. A few capitalised words then a year.
+    pats(9) = "\(\s*" & nameP & "(?:\s+" & nameP & "){0,5}\s*\.?\s*,\s*" & yr & "\s*\)"
+    ' 11. A web page title used as the author, anything up to a year.
+    pats(10) = "\(\s*[A-Z][^()]{0,120}?,\s*" & yr & pageP & "\s*\)"
+    ' 12. Organisation name as author.
+    pats(11) = "\(\s*" & nameP & "(?:\s+" & nameP & "){1,6}\s*,\s*" & yr & "\s*\)"
+    ' 13. Narrative form with a title: "According to the AKG Report (n.d.)".
+    pats(12) = "\b(?!(?:According|As|However|Therefore|Thus|Moreover|Furthermore|Additionally|Although|While|When|Where|Since|Because|Despite|Besides|Also|In|Of|On|At|By|For|From|With|This|These|That|Those|It)\b)" & _
+               nameP & "(?:\s+(?:" & nameP & "|[A-Z]\.|of|the|to|in|on|at|for|and|by|with|from|a|an)){1,12}" & _
+               "\s+\((?:n\.?\s*d\.?|" & yr & ")" & pageP & "\)"
+    ' 14. Narrative form: "Smith (2020)".
+    pats(13) = "\b" & nameP & "(?:\s+(?:and|&)\s+" & nameP & "|\s+et\s+al\.?)?" & _
+               "\s+\(" & yr & pageP & "\)"
+    ' 15. Narrative form with no date: "Smith (n.d.)".
+    pats(14) = "\b" & nameP & "(?:\s+(?:and|&)\s+" & nameP & "|\s+et\s+al\.?)?" & _
+               "\s+\(n\.?\s*d\.?" & pageP & "\)"
+    QCAA_CitationPatterns = pats
+End Function
+
+Public Function QCAA_CitationPatternCombined() As String
+    ' One alternation for the highlighter and the notes counter, which only
+    ' need "is this word inside a citation" and not the ordered cascade.
+    Dim pats As Variant
+    Dim i As Long
+    Dim combined As String
+    pats = QCAA_CitationPatterns()
+    For i = LBound(pats) To UBound(pats)
+        If Len(combined) > 0 Then combined = combined & "|"
+        combined = combined & "(?:" & CStr(pats(i)) & ")"
+    Next i
+    QCAA_CitationPatternCombined = combined
+End Function
+
+Public Function QCAA_RegexCase(ByVal pattern As String) As Object
+    ' Cached case-sensitive RegExp. QCAA_Regex runs with IgnoreCase on, which
+    ' would make "[A-Z]" match ordinary words and turn every sentence with a
+    ' year in brackets into a "citation".
+    Dim rx As Object
+    If Len(pattern) = 0 Then pattern = "."
+    If QCAA_RegexCaseCache Is Nothing Then Set QCAA_RegexCaseCache = New Collection
+    On Error Resume Next
+    Set rx = QCAA_RegexCaseCache(pattern)
+    On Error GoTo 0
+    If rx Is Nothing Then
+        Set rx = CreateObject("VBScript.RegExp")
+        rx.Global = True
+        rx.IgnoreCase = False
+        rx.pattern = pattern
+        On Error Resume Next
+        QCAA_RegexCaseCache.Add rx, pattern
+        Err.Clear
+    End If
+    Set QCAA_RegexCase = rx
+End Function
+
+Public Function QCAA_CitationSpanClaimed(ByVal claimed As Collection, _
+                                        ByVal startPos As Long, _
+                                        ByVal endPos As Long) As Boolean
+    Dim i As Long
+    Dim item As String
+    Dim sep As Long
+    Dim s As Long
+    Dim e As Long
+    For i = 1 To claimed.count
+        item = claimed(i)
+        sep = InStr(item, ":")
+        s = CLng(Left$(item, sep - 1))
+        e = CLng(Mid$(item, sep + 1))
+        If s < endPos And startPos < e Then
+            QCAA_CitationSpanClaimed = True
+            Exit Function
+        End If
+    Next i
+End Function
+
+Public Function QCAA_CitationAuthorIsPlausible(ByVal matched As String) As Boolean
+    ' Rejects "(Figure 2, 2021)" and "(Refer to appendix, 2020)": the first
+    ' word of the parenthetical is not an author name, and the second word
+    ' does not rescue it.
+    Dim m As Object
+    Dim first As String
+    Dim rest As String
+    Dim m2 As Object
+    Dim c As Long
+    Set m = QCAA_RegexCase("^[\(\s]*([A-Za-z" & Chr(39) & ChrW(8217) & "\-]+)").Execute(matched)
+    If m.count = 0 Then
+        QCAA_CitationAuthorIsPlausible = True
+        Exit Function
+    End If
+    first = LCase$(m(0).SubMatches(0))
+    If QCAA_IsProductWord(first) Then Exit Function
+    If Not QCAA_IsNonAuthorWord(first) Then
+        QCAA_CitationAuthorIsPlausible = True
+        Exit Function
+    End If
+    ' Step past the opening "(" and any spaces first, so "rest" really starts
+    ' at the second word. Without this, "(A Guide ... 2021)" was read as
+    ' author "A", second word "A"... and rejected as a non-author.
+    rest = matched
+    Do While Len(rest) > 0
+        If InStr(" (" & Chr(9), Left$(rest, 1)) = 0 Then Exit Do
+        rest = Mid$(rest, 2)
+    Loop
+    rest = Mid$(rest, Len(m(0).SubMatches(0)) + 1)
+    Do While Len(rest) > 0
+        c = InStr(" (" & Chr(9) & ".,;:-" & ChrW(8211) & ChrW(8212), Left$(rest, 1))
+        If c = 0 Then Exit Do
+        rest = Mid$(rest, 2)
+    Loop
+    Set m2 = QCAA_RegexCase("^([A-Za-z" & Chr(39) & ChrW(8217) & "\-]+)").Execute(rest)
+    If m2.count = 0 Then Exit Function
+    If QCAA_IsNonAuthorWord(LCase$(m2(0).SubMatches(0))) Then Exit Function
+    If AscW(Left$(m2(0).SubMatches(0), 1)) < 65 Or AscW(Left$(m2(0).SubMatches(0), 1)) > 90 Then Exit Function
+    QCAA_CitationAuthorIsPlausible = True
+End Function
+
+Public Function QCAA_IsNonAuthorWord(ByVal word As String) As Boolean
+    Select Case word
+        Case "figure", "fig", "figs", "table", "tbl", "tables", "section", "sect"
+            QCAA_IsNonAuthorWord = True
+        Case "chapter", "ch", "part", "appendix", "app", "page", "pages", "p", "pp"
+            QCAA_IsNonAuthorWord = True
+        Case "vol", "volume", "vols", "issue", "no", "number", "note", "notes", "see", "cf"
+            QCAA_IsNonAuthorWord = True
+        Case "exhibit", "graph", "chart", "diagram", "image", "photo", "map", "plate"
+            QCAA_IsNonAuthorWord = True
+        Case "equation", "eq", "eqs", "formula", "example", "ex", "source", "case", "step", "phase"
+            QCAA_IsNonAuthorWord = True
+        Case "in", "of", "the", "a", "an", "and", "or", "by"
+            QCAA_IsNonAuthorWord = True
+        Case "after", "before", "during", "since", "until", "between", "around", "about"
+            QCAA_IsNonAuthorWord = True
+        Case "because", "although", "while", "when", "where", "here", "there"
+            QCAA_IsNonAuthorWord = True
+        Case "this", "that", "these", "those", "however", "moreover", "furthermore", "therefore", "thus"
+            QCAA_IsNonAuthorWord = True
+        Case "according", "stated", "noted", "reported", "says", "said", "argued", "argues"
+            QCAA_IsNonAuthorWord = True
+        Case "noting", "stating", "arguing", "mentioned", "mentions", "discussed", "discusses"
+            QCAA_IsNonAuthorWord = True
+        Case "refer", "note", "compare", "compared", "shown", "showing", "based", "used", "using"
+            QCAA_IsNonAuthorWord = True
+        Case "data", "results", "result", "group", "groups", "trial", "trials"
+            QCAA_IsNonAuthorWord = True
+        Case "students", "student", "year", "years", "week", "weeks", "day", "days"
+            QCAA_IsNonAuthorWord = True
+        Case "month", "months", "term", "terms", "aim", "hypothesis", "method", "methods"
+            QCAA_IsNonAuthorWord = True
+        Case Else
+            QCAA_IsNonAuthorWord = False
+    End Select
+End Function
+
+Public Function QCAA_IsProductWord(ByVal word As String) As Boolean
+    ' "Excel (2016)" is a version number, not a citation.
+    Select Case word
+        Case "excel", "word", "powerpoint", "python", "micropython", "fusion", "autodesk"
+            QCAA_IsProductWord = True
+        Case "simflow", "paraview", "cura", "windows", "macos", "ios", "google", "microsoft"
+            QCAA_IsProductWord = True
+        Case "github", "arduino", "esp32", "matlab", "origin", "thingiverse", "youtube"
+            QCAA_IsProductWord = True
+        Case "onedrive", "bambu", "opencv", "canva", "chatgpt", "claude", "gemini"
+            QCAA_IsProductWord = True
+        Case Else
+            QCAA_IsProductWord = False
+    End Select
+End Function
+
+Public Function QCAA_TextHasCitationCue(ByVal txt As String) As Boolean
+    QCAA_TextHasCitationCue = QCAA_Regex("\d{4}|n\.?\s*d\.").Test(txt)
+End Function
+
+Public Sub QCAA_AddTypedCitationExclusions(ByVal doc As Document)
+    ' Walks every main-story paragraph, table cells included, and applies the
+    ' citation cascade. Paragraphs that contain fields are no longer skipped:
+    ' a hyperlinked citation sits in a field, and skipping those paragraphs
+    ' was losing the whole citation from the exclusion list.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim patterns As Variant
+    Dim pats As Long
+    Dim pi As Long
+    Dim rx As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim claimed As Collection
+    Dim startPos As Long
+    Dim endPos As Long
+    Dim paraCounter As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    patterns = QCAA_CitationPatterns()
+    pats = UBound(patterns)
+    paraCounter = 0
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: checking typed citations in paragraph " & paraCounter & "..."
+            DoEvents
+        End If
+        paraText = QCAA_CountText(para.Range.text)
+        If Len(paraText) > 0 Then
+            If QCAA_TextHasCitationCue(paraText) Then
+                Set claimed = New Collection
+                For pi = 0 To pats
+                    Set rx = QCAA_RegexCase(CStr(patterns(pi)))
+                    If rx.Test(paraText) Then
+                        Set matches = rx.Execute(paraText)
+                        For Each m In matches
+                            startPos = para.Range.Start + m.FirstIndex
+                            endPos = startPos + m.Length
+                            If Not QCAA_CitationSpanClaimed(claimed, startPos, endPos) Then
+                                If QCAA_CitationAuthorIsPlausible(m.value) Then
+                                    claimed.Add startPos & ":" & endPos
+                                    If Not QCAA_IsInsideExistingMajorRange(startPos, endPos) Then
+                                        QCAA_AddRange startPos, endPos, "In-text citation", "Major"
+                                    End If
+                                End If
+                            End If
+                        Next m
+                    End If
+                Next pi
+            End If
+        End If
+    Next para
+End Sub
+
+Public Sub QCAA_AddUrlExclusions(ByVal doc As Document)
+    ' Web links and email addresses are not words of the response. They are
+    ' excluded whole, and their words are added to the worst-case total.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim regex As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim startPos As Long
+    Dim endPos As Long
+    Dim linkText As String
+    Dim lastChar As String
+    Dim paraCounter As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = True
+        .IgnoreCase = True
+        .pattern = "(https?://|www\.)[^\s<>]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    End With
+    paraCounter = 0
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: checking links in paragraph " & paraCounter & "..."
+            DoEvents
+        End If
+        paraText = QCAA_CountText(para.Range.text)
+        If regex.Test(paraText) Then
+            Set matches = regex.Execute(paraText)
+            For Each m In matches
+                linkText = m.Value
+                Do While Len(linkText) > 0
+                    lastChar = Right$(linkText, 1)
+                    If InStr(1, ".,;:)]}>" & Chr(39), lastChar, vbBinaryCompare) = 0 Then Exit Do
+                    linkText = Left$(linkText, Len(linkText) - 1)
+                Loop
+                If Len(linkText) > 0 Then
+                    startPos = para.Range.Start + m.FirstIndex
+                    endPos = startPos + Len(linkText)
+                    If Not QCAA_IsInsideExistingMajorRange(startPos, endPos) Then
+                        QCAA_AddRange startPos, endPos, "Web link", "Major"
+                        QCAA_JudgementWords = QCAA_JudgementWords + _
+                            QCAA_PatternWordCount(linkText)
+                    End If
+                End If
+            Next m
+        End If
+    Next para
+End Sub
+
+Public Sub QCAA_AddNumericExpressionExclusions(ByVal doc As Document)
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim regex As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim startPos As Long
+    Dim endPos As Long
+    Dim paraCounter As Long
+    Dim off As Long
+    Dim ch As String
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = True
+        .IgnoreCase = True
+        .pattern = "([<>=+\-]?\s*\d+(,\d{3})*(\.\d+)?)(\s*[xX]\s*10\s*[+\-]?\s*\d+)?%?"
+    End With
+    paraCounter = 0
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: excluding numbers in paragraph " & paraCounter & "..."
+            DoEvents
+        End If
+        If Not QCAA_ParagraphContainsFields(para) Then
+            paraText = QCAA_CountText(para.Range.text)
+            If regex.Test(paraText) Then
+                Set matches = regex.Execute(paraText)
+                For Each m In matches
+                    ' The pattern may begin at the space before the digits; a
+                    ' range that starts on whitespace looks like it belongs to
+                    ' the word in front of it, so numbers were skipped by the
+                    ' highlighter and the deleted-copy log.
+                    off = 0
+                    Do While off < m.Length - 1
+                        ch = Mid$(paraText, m.FirstIndex + off + 1, 1)
+                        If QCAA_IsWhitespaceChar(ch) Then
+                            off = off + 1
+                        Else
+                            Exit Do
+                        End If
+                    Loop
+                    startPos = para.Range.Start + m.FirstIndex + off
+                    endPos = startPos + (m.Length - off)
+                    ' No containment test: a number range inside an excluded
+                    ' section is merged into it later anyway, and testing every
+                    ' number against every exclusion range was the slowest part
+                    ' of a long document.
+                    QCAA_AddRange startPos, endPos, "Number/math expression", "NumberSymbol"
+                Next m
+            End If
+        End If
+    Next para
+End Sub
+
+Public Sub QCAA_AddSymbolExclusions(ByVal doc As Document)
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim txt As String
+    Dim i As Long
+    Dim runStart As Long
+    Dim runEnd As Long
+    Dim inRun As Boolean
+    Dim absStart As Long
+    Dim absEnd As Long
+    Dim paraCounter As Long
+    Dim probe As Object
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set probe = QCAA_Regex(QCAA_SymbolProbePattern())
+    paraCounter = 0
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: excluding symbols in paragraph " & paraCounter & "..."
+            DoEvents
+        End If
+        If Not QCAA_ParagraphContainsFields(para) Then
+            txt = QCAA_CountText(para.Range.text)
+            ' Most paragraphs contain no symbol at all; skipping them here
+            ' avoids a character-by-character scan of the whole document.
+            If probe.Test(txt) Then
+                inRun = False
+                For i = 1 To Len(txt)
+                    If QCAA_ShouldExcludeSymbolChar(txt, i) Then
+                        If Not inRun Then
+                            runStart = i
+                            runEnd = i
+                            inRun = True
+                        Else
+                            runEnd = i
+                        End If
+                    Else
+                        If inRun Then
+                            absStart = para.Range.Start + runStart - 1
+                            absEnd = para.Range.Start + runEnd
+                            QCAA_AddRange absStart, absEnd, "Symbol-only/math character", "NumberSymbol"
+                            inRun = False
+                        End If
+                    End If
+                Next i
+                If inRun Then
+                    absStart = para.Range.Start + runStart - 1
+                    absEnd = para.Range.Start + runEnd
+                    QCAA_AddRange absStart, absEnd, "Symbol-only/math character", "NumberSymbol"
+                End If
+            End If
+        End If
+    Next para
+End Sub
+
+Public Function QCAA_SymbolProbePattern() As String
+    ' Every character QCAA_ShouldExcludeSymbolChar can return True for, plus
+    ' digit-adjacent commas, points, signs and dashes. Over-matching is safe;
+    ' the character test still decides.
+    Dim always As String
+    Dim dash As String
+    always = "[<>=+*/\\|_~@&$%#^" & ChrW(176) & ChrW(177) & ChrW(215) & ChrW(247) & _
+             ChrW(8804) & ChrW(8805) & ChrW(8776) & ChrW(181) & _
+             ChrW(945) & "-" & ChrW(969) & ChrW(913) & "-" & ChrW(937) & "]"
+    dash = "[" & ChrW(8211) & ChrW(8212) & ChrW(8722) & "+-]"
+    QCAA_SymbolProbePattern = always & "|[0-9][.,+\-" & ChrW(8211) & ChrW(8212) & ChrW(8722) & "]" & _
+                              "|" & dash & "[0-9]"
+End Function
+
+Public Function QCAA_ShouldExcludeSymbolChar(ByVal txt As String, ByVal indexOneBased As Long) As Boolean
+    Dim ch As String
+    Dim code As Long
+    ch = mid$(txt, indexOneBased, 1)
+    code = AscW(ch)
+    If QCAA_IsDigit(ch) Then
+        QCAA_ShouldExcludeSymbolChar = False
+        Exit Function
+    End If
+    If QCAA_IsAlwaysMathSymbol(ch) Then
+        QCAA_ShouldExcludeSymbolChar = True
+        Exit Function
+    End If
+    If ch = "." Or ch = "," Then
+        If QCAA_DigitBeforeAndAfterInText(txt, indexOneBased) Then
+            QCAA_ShouldExcludeSymbolChar = True
+            Exit Function
+        End If
+    End If
+    If ch = "-" Or ch = "+" Or code = 8211 Or code = 8212 Or code = 8722 Then
+        If QCAA_AdjacentToDigitInText(txt, indexOneBased) Then
+            QCAA_ShouldExcludeSymbolChar = True
+            Exit Function
+        End If
+    End If
+    QCAA_ShouldExcludeSymbolChar = False
+End Function
+
+Public Function QCAA_IsAlwaysMathSymbol(ByVal ch As String) As Boolean
+    Dim code As Long
+    If Len(ch) = 0 Then
+        QCAA_IsAlwaysMathSymbol = False
+        Exit Function
+    End If
+    code = AscW(ch)
+    Select Case ch
+        Case "<", ">", "=", "+", "*", "/", "\", "|", "_", "~", "@", "&", "$", "%", "#", "^"
+            QCAA_IsAlwaysMathSymbol = True
+            Exit Function
+    End Select
+    Select Case code
+        Case 176, 177, 215, 247, 8804, 8805, 8776
+            QCAA_IsAlwaysMathSymbol = True
+            Exit Function
+    End Select
+    If (code >= 913 And code <= 937) Or _
+       (code >= 945 And code <= 969) Or _
+       code = 181 Then
+        QCAA_IsAlwaysMathSymbol = True
+        Exit Function
+    End If
+    QCAA_IsAlwaysMathSymbol = False
+End Function
+
+Public Function QCAA_AdjacentToDigitInText(ByVal txt As String, ByVal indexOneBased As Long) As Boolean
+    Dim beforeChar As String
+    Dim afterChar As String
+    beforeChar = ""
+    afterChar = ""
+    If indexOneBased > 1 Then
+        beforeChar = mid$(txt, indexOneBased - 1, 1)
+    End If
+    If indexOneBased < Len(txt) Then
+        afterChar = mid$(txt, indexOneBased + 1, 1)
+    End If
+    QCAA_AdjacentToDigitInText = (QCAA_IsDigit(beforeChar) Or QCAA_IsDigit(afterChar))
+End Function
+
+Public Function QCAA_DigitBeforeAndAfterInText(ByVal txt As String, ByVal indexOneBased As Long) As Boolean
+    Dim beforeChar As String
+    Dim afterChar As String
+    beforeChar = ""
+    afterChar = ""
+    If indexOneBased > 1 Then
+        beforeChar = mid$(txt, indexOneBased - 1, 1)
+    End If
+    If indexOneBased < Len(txt) Then
+        afterChar = mid$(txt, indexOneBased + 1, 1)
+    End If
+    QCAA_DigitBeforeAndAfterInText = (QCAA_IsDigit(beforeChar) And QCAA_IsDigit(afterChar))
+End Function
+
+Public Function QCAA_IsDigit(ByVal ch As String) As Boolean
+    If Len(ch) = 0 Then
+        QCAA_IsDigit = False
+    Else
+        QCAA_IsDigit = (ch >= "0" And ch <= "9")
+    End If
+End Function
+
+Public Function QCAA_IsAllDigits(ByVal txt As String) As Boolean
+    Dim i As Long
+    Dim ch As String
+    txt = Trim$(txt)
+    If Len(txt) = 0 Then
+        QCAA_IsAllDigits = False
+        Exit Function
+    End If
+    For i = 1 To Len(txt)
+        ch = mid$(txt, i, 1)
+        If Not QCAA_IsDigit(ch) Then
+            QCAA_IsAllDigits = False
+            Exit Function
+        End If
+    Next i
+    QCAA_IsAllDigits = True
+End Function
+Public Function QCAA_CleanParagraphText(ByVal txt As String) As String
+    txt = Replace(txt, Chr(13), " ")
+    txt = Replace(txt, Chr(7), " ")
+    txt = Replace(txt, Chr(11), " ")
+    txt = Replace(txt, Chr(12), " ")
+    txt = Replace(txt, vbTab, " ")
+    txt = Replace(txt, Chr(160), " ")
+    txt = Trim$(txt)
+    Dim guard As Long
+    For guard = 1 To 5000
+        If InStr(txt, "  ") = 0 Then Exit For
+        txt = Replace(txt, "  ", " ")
+    Next guard
+    QCAA_CleanParagraphText = txt
+End Function
+
+Public Function QCAA_NormaliseHeadingText(ByVal txt As String) As String
+    Dim regex As Object
+    txt = QCAA_CleanParagraphText(txt)
+    txt = LCase$(txt)
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = False
+        .IgnoreCase = True
+        .pattern = "^\s*(section\s*)?\d+(\.\d+)*[\.\):\-\s]+"
+    End With
+    If regex.Test(txt) Then
+        txt = regex.Replace(txt, "")
+    End If
+    txt = Trim$(txt)
+    Dim guard As Long
+    For guard = 1 To 5000
+        If InStr(txt, "  ") = 0 Then Exit For
+        txt = Replace(txt, "  ", " ")
+    Next guard
+    Do While Len(txt) > 0 And _
+        (Right$(txt, 1) = ":" Or Right$(txt, 1) = "." Or Right$(txt, 1) = "-")
+        txt = Left$(txt, Len(txt) - 1)
+        txt = Trim$(txt)
+    Loop
+    QCAA_NormaliseHeadingText = txt
+End Function
+
+Public Function QCAA_PatternWordCount(ByVal txt As String) As Long
+    ' Counts with the same pattern the main counter uses, so a link such as
+    ' https://www.thingiverse.com/thing:30139 counts as its real word count
+    ' rather than as one whitespace-separated token.
+    Dim regex As Object
+    If Len(txt) = 0 Then Exit Function
+    QCAA_InitPattern
+    Set regex = QCAA_Regex(QCAA_WordPattern)
+    QCAA_PatternWordCount = regex.Execute(txt).count
+End Function
+
+Public Function QCAA_TextWordCount(ByVal txt As String) As Long
+    ' Character scan: counts runs of non-space characters. No Replace/Split
+    ' loops, so it cannot stall on unusual whitespace.
+    Dim i As Long
+    Dim ch As String
+    Dim count As Long
+    Dim inWord As Boolean
+    For i = 1 To Len(txt)
+        ch = Mid$(txt, i, 1)
+        If ch = " " Or ch = vbTab Or ch = Chr(13) Or ch = Chr(10) Or ch = Chr(160) Then
+            inWord = False
+        ElseIf Not inWord Then
+            count = count + 1
+            inWord = True
+        End If
+    Next i
+    QCAA_TextWordCount = count
+End Function
+
+
+Public Function QCAA_CountText(ByVal raw As String) As String
+    ' Normalises curly quotes and dashes without changing string length, so
+    ' character offsets into the Word document stay valid.
+    Dim s As String
+    s = Replace(raw, ChrW(8216), "'")
+    s = Replace(s, ChrW(8217), "'")
+    s = Replace(s, ChrW(8211), "-")
+    s = Replace(s, ChrW(8212), "-")
+    QCAA_CountText = s
+End Function
+
+
+Public Sub QCAA_InitPattern()
+    ' Built at run time so accented Latin letters and curly apostrophes can be
+    ' included without putting them in the source file.
+    If Len(QCAA_WordPattern) > 0 Then Exit Sub
+    Dim letters As String
+    Dim joiners As String
+    letters = "A-Za-z" & ChrW(192) & "-" & ChrW(214) & ChrW(216) & "-" & ChrW(246) & ChrW(248) & "-" & ChrW(255) & ChrW(256) & "-" & ChrW(383)
+    ' Digits plus subscript and superscript digits, so chemical formulas and
+    ' units count as one token: H2O, CO2, m3, 10-3.
+    ' The slash joins words too ("little/no experience", "km/h", "and/or"),
+    ' which is how Word's own word count reads them.
+    joiners = "0-9" & ChrW(8320) & "-" & ChrW(8329) & ChrW(8304) & ChrW(8308) & "-" & ChrW(8313) & ChrW(185) & ChrW(178) & ChrW(179)
+    QCAA_WordPattern = "([A-Za-z]\.){2,}|[" & letters & "][" & letters & joiners & "]*([-/" & Chr(39) & ChrW(8217) & "][" & letters & joiners & "]+)*"
+End Sub
+
+Public Function QCAA_TokenHasDigit(ByVal token As String) As Boolean
+    Dim i As Long
+    For i = 1 To Len(token)
+        If QCAA_IsDigit(Mid$(token, i, 1)) Then
+            QCAA_TokenHasDigit = True
+            Exit Function
+        End If
+    Next i
+End Function
+
+Public Function QCAA_IsLetterChar(ByVal ch As String) As Boolean
+    Dim code As Long
+    If Len(ch) = 0 Then Exit Function
+    code = AscW(ch)
+    If (code >= 65 And code <= 90) Or (code >= 97 And code <= 122) Then
+        QCAA_IsLetterChar = True
+    ElseIf (code >= 192 And code <= 246) Or (code >= 248 And code <= 255) Or (code >= 256 And code <= 383) Then
+        QCAA_IsLetterChar = True
+    End If
+End Function
+
+Public Function QCAA_RangeIsInsideWord(ByVal doc As Document, ByVal startPos As Long, ByVal endPos As Long) As Boolean
+    ' True when the excluded characters are letters on both sides, e.g. the
+    ' "2" in H2O or the "19" in COVID-19, so deleting them would corrupt a
+    ' word. The test looks only at the characters immediately either side: a
+    ' space separates, it does not join. (Numeric ranges are trimmed of any
+    ' leading space before they are added, so they always start on a digit.)
+    Dim beforeChar As String
+    Dim afterChar As String
+    On Error Resume Next
+    If startPos > doc.Content.Start Then
+        beforeChar = doc.Range(startPos - 1, startPos).text
+    End If
+    If endPos < doc.Content.End Then
+        afterChar = doc.Range(endPos, endPos + 1).text
+    End If
+    On Error GoTo 0
+    QCAA_RangeIsInsideWord = QCAA_IsLetterChar(beforeChar) Or QCAA_IsLetterChar(afterChar)
+End Function
+
+Public Function QCAA_IsWhitespaceChar(ByVal ch As String) As Boolean
+    If Len(ch) <> 1 Then
+        QCAA_IsWhitespaceChar = False
+    ElseIf ch = " " Or ch = Chr(9) Or ch = Chr(10) Or ch = Chr(13) Or ch = Chr(12) Then
+        QCAA_IsWhitespaceChar = True
+    Else
+        QCAA_IsWhitespaceChar = False
+    End If
+End Function
+
+Public Function QCAA_FindStatedWordCount(ByVal doc As Document, ByRef statedText As String) As Long
+    ' Finds a word count the student wrote into the document itself, such as
+    ' "Word count: 796" on the title page or a header, so the popup can say how
+    ' far the detected count is from it. Returns -1 when there is none.
+    Dim probe As String
+    Dim sec As Section
+    Dim hf As HeaderFooter
+    Dim patterns As Variant
+    Dim pi As Long
+    Dim rx As Object
+    Dim m As Object
+    Dim digits As String
+    Dim value As Long
+    On Error Resume Next
+    QCAA_FindStatedWordCount = -1
+    statedText = ""
+    probe = doc.Content.text
+    Err.Clear
+    For Each sec In doc.Sections
+        For Each hf In sec.Headers
+            If hf.Exists Then probe = probe & vbCrLf & hf.Range.text
+            Err.Clear
+        Next hf
+        For Each hf In sec.Footers
+            If hf.Exists Then probe = probe & vbCrLf & hf.Range.text
+            Err.Clear
+        Next hf
+    Next sec
+    If Len(probe) = 0 Then Exit Function
+    probe = QCAA_CountText(probe)
+    patterns = Array( _
+        "word[\s\-]*count\s*[:\-=]?\s*(\d[\d,]{0,7})", _
+        "(?:words?|wc)\s*[:\-=]\s*(\d[\d,]{0,7})", _
+        "\(\s*(\d[\d,]{0,7})\s*words?\s*\)")
+    For pi = LBound(patterns) To UBound(patterns)
+        Set rx = QCAA_Regex(CStr(patterns(pi)))
+        If rx.Test(probe) Then
+            Set m = rx.Execute(probe)(0)
+            digits = Replace(m.SubMatches(0), ",", "")
+            If Len(digits) > 0 Then
+                value = CLng(digits)
+                If value > 0 And value < 200000 Then
+                    statedText = QCAA_ClampText(m.value, 40)
+                    QCAA_FindStatedWordCount = value
+                    Exit Function
+                End If
+            End If
+        End If
+        Err.Clear
+    Next pi
+End Function
+
+Public Function QCAA_ClampText(ByVal text As String, ByVal maxLen As Long) As String
+    Dim s As String
+    s = Trim$(text)
+    If Len(s) > maxLen Then s = Left$(s, maxLen) & "..."
+    QCAA_ClampText = s
+End Function
+
+Public Function QCAA_CountNoteWords(ByVal doc As Document) As Long
+    ' QCAA counts footnote and endnote text unless it is bibliographic.
+    QCAA_CountNoteWords = QCAA_CountStoryWords(doc, wdFootnotesStory) + QCAA_CountStoryWords(doc, wdEndnotesStory)
+End Function
+
+Public Function QCAA_CountStoryWords(ByVal doc As Document, ByVal storyType As Long) As Long
+    ' Used for footnotes and endnotes. Bibliographic notes are excluded (QCAA
+    ' counts notes "unless used for bibliographical purposes"); in the notes
+    ' that are counted, citation text and links are skipped.
+    Dim storyRng As Range
+    Dim textRng As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim words As Object
+    Dim cites As Object
+    Dim links As Object
+    Dim m As Object
+    Dim c As Object
+    Dim l As Object
+    Dim count As Long
+    Dim inside As Boolean
+    Dim skipped As Boolean
+    QCAA_InitPattern
+    Set words = QCAA_Regex(QCAA_WordPattern)
+    Set cites = QCAA_RegexCase(QCAA_CitationPatternCombined())
+    Set links = QCAA_Regex("(https?://|www\.)[^\s<>]+")
+    ' Resume Next, not GoTo SafeExit: one unreadable note paragraph used to
+    ' abort the whole notes count and silently lose every later footnote.
+    On Error Resume Next
+    Set storyRng = doc.StoryRanges(storyType)
+    If storyRng Is Nothing Then GoTo SafeExit
+    Set textRng = storyRng
+    Do While Not textRng Is Nothing
+        For Each para In textRng.Paragraphs
+            skipped = False
+            Err.Clear
+            ' Struck-through (rejected) and hidden note text is not part of the
+            ' marked response, matching how body text is treated.
+            skipped = (para.Range.Font.StrikeThrough = True) Or (para.Range.Font.Hidden = True)
+            Err.Clear
+            paraText = QCAA_CountText(para.Range.text)
+            If Len(paraText) > 0 And Not skipped Then
+                If Not QCAA_NoteLooksBibliographic(paraText) Then
+                    If words.Test(paraText) Then
+                        For Each m In words.Execute(paraText)
+                            inside = False
+                            If cites.Test(paraText) Then
+                                For Each c In cites.Execute(paraText)
+                                    If m.FirstIndex < c.FirstIndex + c.Length And m.FirstIndex + m.Length > c.FirstIndex Then
+                                        inside = True
+                                        Exit For
+                                    End If
+                                Next c
+                            End If
+                            If Not inside Then
+                                If links.Test(paraText) Then
+                                    For Each l In links.Execute(paraText)
+                                        If m.FirstIndex < l.FirstIndex + l.Length And m.FirstIndex + m.Length > l.FirstIndex Then
+                                            inside = True
+                                            Exit For
+                                        End If
+                                    Next l
+                                End If
+                            End If
+                            If Not inside Then count = count + 1
+                        Next m
+                    End If
+                End If
+            End If
+        Next para
+        Set textRng = textRng.NextStoryRange
+    Loop
+SafeExit:
+    QCAA_CountStoryWords = count
+End Function
+
+Public Function QCAA_NoteLooksBibliographic(ByVal txt As String) As Boolean
+    ' A full reference in a footnote: author-initials opener, a URL or DOI, or
+    ' a parenthesised year inside a reference-shaped line.
+    Dim clean As String
+    Dim regex As Object
+    clean = Trim$(QCAA_CleanParagraphText(txt))
+    If Len(clean) < 8 Then Exit Function
+    If Len(clean) > 320 Then Exit Function
+    If InStr(1, clean, "http", vbTextCompare) > 0 Then
+        QCAA_NoteLooksBibliographic = True
+        Exit Function
+    End If
+    If InStr(1, clean, "doi", vbTextCompare) > 0 Then
+        QCAA_NoteLooksBibliographic = True
+        Exit Function
+    End If
+    Set regex = QCAA_Regex("^[A-Z][A-Za-z'" & Chr(39) & "]{1,40},\s*([A-Z]\.\s*)+")
+    If regex.Test(clean) Then
+        QCAA_NoteLooksBibliographic = True
+        Exit Function
+    End If
+    Set regex = QCAA_Regex("\((19|20)\d{2}[a-z]?\)")
+    If regex.Test(clean) Then
+        If InStr(1, clean, "Retrieved", vbTextCompare) > 0 Then
+            QCAA_NoteLooksBibliographic = True
+            Exit Function
+        End If
+        If InStr(1, clean, " pp. ", vbTextCompare) > 0 Or InStr(1, clean, " p. ", vbTextCompare) > 0 Then
+            QCAA_NoteLooksBibliographic = True
+        End If
+    End If
+End Function
+
+Public Sub QCAA_AddTitlePageExclusions(ByVal doc As Document)
+    ' Title pages are excluded. A title page is recognised conservatively: the
+    ' first page ends with a manual page break, has at most 60 words, at most
+    ' 8 paragraphs and no paragraph longer than 30 words. Anything else is
+    ' treated as content and left in the count.
+    Dim mainStory As Range
+    Dim storyText As String
+    Dim breakPos As Long
+    Dim rngBefore As Range
+    Dim para As Paragraph
+    Dim cleanText As String
+    Dim words As Long
+    Dim paraCount As Long
+    Dim longestPara As Long
+    Dim paraWords As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    On Error Resume Next
+    storyText = mainStory.text
+    On Error GoTo 0
+    If Len(storyText) = 0 Then Exit Sub
+    breakPos = InStr(1, storyText, Chr(12), vbBinaryCompare)
+    If breakPos = 0 Or breakPos > 1500 Then
+        ' Plenty of saved documents have no manual page break, so the first
+        ' page runs straight into the body. Fall back to the metadata block.
+        QCAA_AddTitlePageByMetadata doc
+        Exit Sub
+    End If
+    Set rngBefore = doc.Range(mainStory.Start, mainStory.Start + breakPos - 1)
+    words = QCAA_TextWordCount(QCAA_CleanParagraphText(rngBefore.text))
+    If words > 60 Then Exit Sub
+    For Each para In rngBefore.Paragraphs
+        paraCount = paraCount + 1
+        cleanText = QCAA_CleanParagraphText(para.Range.text)
+        paraWords = QCAA_TextWordCount(cleanText)
+        If paraWords > longestPara Then longestPara = paraWords
+    Next para
+    If paraCount > 8 Then Exit Sub
+    If longestPara > 30 Then Exit Sub
+    QCAA_AddRange mainStory.Start, mainStory.Start + breakPos, "Title page", "Major"
+End Sub
+
+Public Sub QCAA_AddTitlePageByMetadata(ByVal doc As Document)
+    ' A title page with no page break still gives itself away: a short run of
+    ' lines at the very top that carry title-page metadata ("Word Count: 900",
+    ' "Date: 1 November 2026", "Prepared by ..."), followed by the first real
+    ' paragraph. The metadata line is required, so a document that opens with
+    ' a short bold subtitle is left alone.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim cleanText As String
+    Dim paraWords As Long
+    Dim blockWords As Long
+    Dim blockCount As Long
+    Dim bodyStart As Long
+    Dim hasMetadata As Boolean
+    Dim inBlock As Boolean
+    Dim rx As Object
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    inBlock = True
+    For Each para In mainStory.Paragraphs
+        cleanText = QCAA_CleanParagraphText(para.Range.text)
+        paraWords = QCAA_TextWordCount(cleanText)
+        If Len(cleanText) = 0 Then
+            ' Blank lines inside the block are tolerated; blank lines end it
+            ' only once some metadata has been seen.
+            If hasMetadata Then Exit For
+        ElseIf paraWords > 15 Then
+            Exit For
+        ElseIf QCAA_IsHeadingStyleParagraph(para) Then
+            ' A styled heading at the top means the response starts here.
+            inBlock = False
+            Exit For
+        Else
+            blockCount = blockCount + 1
+            blockWords = blockWords + paraWords
+            If blockCount > 8 Or blockWords > 60 Then
+                inBlock = False
+                Exit For
+            End If
+            Set rx = QCAA_Regex(QCAA_TitlePageMetadataPattern())
+            If rx.Test(LCase$(cleanText)) Then hasMetadata = True
+        End If
+        bodyStart = para.Range.End
+    Next para
+    If Not inBlock Then Exit Sub
+    If Not hasMetadata Then Exit Sub
+    If blockCount < 2 Then Exit Sub
+    If bodyStart <= mainStory.Start Then Exit Sub
+    If bodyStart >= mainStory.End Then Exit Sub
+    QCAA_AddRange mainStory.Start, bodyStart, "Title page", "Major"
+End Sub
+
+Public Function QCAA_TitlePageMetadataPattern() As String
+    ' Lines that only ever appear on a title or cover page.
+    QCAA_TitlePageMetadataPattern = "^\s*(word[\s\-]*count|date|prepared\s+by|" & _
+        "author|student|name|subject|class|teacher|due\s+date|assignment|unit|" & _
+        "course|school|student\s+name|student\s+number)\b"
+End Function
+
+' ============================================================
+' RAW AND PROCESSED DATA TABLES
+' ============================================================
+Public Sub QCAA_AddDataTableExclusions(ByVal doc As Document)
+    ' QCAA excludes raw or processed data held in tables, while tables that
+    ' carry information are counted. A table counts as data only when most of
+    ' its non-empty cells are numbers. Its words are added to
+    ' QCAA_JudgementWords so the worst-case count can put them back.
+    Dim tbl As Table
+    Dim i As Long
+    Dim nesting As Long
+    On Error Resume Next
+    For i = 1 To doc.Tables.Count
+        Err.Clear
+        Set tbl = doc.Tables(i)
+        If Err.Number = 0 Then
+            If Not tbl Is Nothing Then
+                nesting = 1
+                nesting = tbl.NestingLevel
+                Err.Clear
+                ' A nested table sits inside its parent's range, so excluding
+                ' the parent already covers it and its words must not be
+                ' added to the worst-case total twice.
+                If nesting <= 1 Then
+                    If QCAA_IsRawDataTable(tbl) Then
+                        If Not QCAA_IsInsideExistingMajorRange(tbl.Range.Start, tbl.Range.End) Then
+                            QCAA_JudgementWords = QCAA_JudgementWords + _
+                                QCAA_PatternWordCount(Replace(tbl.Range.text, Chr(7), " "))
+                        End If
+                        QCAA_AddRange tbl.Range.Start, tbl.Range.End, "Raw/processed data table", "Major"
+                    End If
+                End If
+            End If
+        End If
+        Err.Clear
+    Next i
+    On Error GoTo 0
+End Sub
+
+Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
+    ' Merged cells make Rows and Columns unreliable, so cell contents are
+    ' walked directly.
+    Dim cell As Cell
+    Dim cellText As String
+    Dim nonEmpty As Long
+    Dim numericCells As Long
+    On Error Resume Next
+    For Each cell In tbl.Range.Cells
+        Err.Clear
+        cellText = Trim$(Replace(Replace(cell.Range.text, Chr(7), ""), Chr(13), ""))
+        If Err.Number = 0 Then
+            If Len(cellText) > 0 Then
+                nonEmpty = nonEmpty + 1
+                If QCAA_IsNumericCellText(cellText) Then numericCells = numericCells + 1
+            End If
+        Else
+            Err.Clear
+        End If
+    Next cell
+    On Error GoTo 0
+    If nonEmpty < 6 Then Exit Function
+    If numericCells < 6 Then Exit Function
+    If numericCells / nonEmpty >= 0.6 Then QCAA_IsRawDataTable = True
+End Function
+
+Public Function QCAA_IsNumericCellText(ByVal txt As String) As Boolean
+    ' True when the cell holds a measured value rather than words: "0.00364",
+    ' "26", "7%", "0.5 kg", "25.4 cm", "2 m/s". A letter run longer than two
+    ' characters is a word, so "Sample", "Total" and "Average" stop a table
+    ' being read as raw data. Cells with units used to be rejected, which left
+    ' data tables in the count.
+    Dim i As Long
+    Dim ch As String
+    Dim hasDigit As Boolean
+    Dim letterRun As Long
+    For i = 1 To Len(txt)
+        ch = Mid$(txt, i, 1)
+        If ch >= "0" And ch <= "9" Then
+            hasDigit = True
+            letterRun = 0
+        ElseIf QCAA_IsLetterChar(ch) Then
+            letterRun = letterRun + 1
+            If letterRun > 2 Then Exit Function
+        Else
+            letterRun = 0
+        End If
+    Next i
+    QCAA_IsNumericCellText = hasDigit
+End Function

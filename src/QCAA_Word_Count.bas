@@ -1,0 +1,1087 @@
+Option Explicit
+' ============================================================
+' QCAA Word Count Tool - add-in entry points and output copies
+' Matched module: QCAA_Word_Count_Rules
+' ============================================================
+
+' ============================================================
+' QCAA Word Count Tool
+'
+' Public macro:
+'   QCAA_Word_Count_Tool
+'
+' Made by Edward Carroll and DeepSeek AI
+'
+' Purpose:
+'   QCAA-adjusted word count with optional verification copies.
+'
+' QCAA inclusions: body text, titles/headings, table and figure content,
+' quotations, footnotes and endnotes (unless bibliographic), abbreviations,
+' units and chemical formulas.
+'
+' QCAA exclusions: title pages, contents pages, abstract, visual elements
+' (captions, by-lines, banners, call-outs), raw/processed data in tables and
+' figures, numbers/symbols/equations/calculations, bibliography, appendices,
+' page numbers and in-text citations.
+'
+' Design:
+'   - Builds exclusion ranges once, sorts them, merges them, then counts.
+'   - Counts main text, table text, text boxes, footnotes and endnotes.
+'   - Handles Table of Contents paragraph by paragraph, not by TOC field.
+'   - Treats live Word citation fields separately so highlighting does not
+'     shift: they are counted as excluded and highlighted directly.
+'   - Skips inline number/symbol detection inside paragraphs that contain
+'     fields, to avoid corrupting field results.
+'
+' Output options:
+'   Cancel/blank = count only
+'   1 = Highlighted exclusion copy
+'   2 = Deleted-exclusions copy with log
+'   3 = Combined copy
+'   4 = Excess-word highlight copy only (asks for the word limit)
+' ============================================================
+' ============================================================
+Public Type QCAAExclusionRange
+    startPos As Long
+    endPos As Long
+    reason As String
+    category As String
+End Type
+Public QCAARanges() As QCAAExclusionRange
+Public QCAARangeCount As Long
+
+Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
+
+' ---- Version and update source ----
+' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
+' repository at the same number. The "Check for updates" ribbon button
+' compares the two.
+Public Const QCAA_TOOL_VERSION As String = "1.0.0"
+Public Const QCAA_UPDATE_OWNER As String = "REPLACE_OWNER"
+Public Const QCAA_UPDATE_REPO As String = "REPLACE_REPO"
+Public Const QCAA_UPDATE_BRANCH As String = "main"
+
+Public Const QCAA_LOG_BOOKMARK As String = "QCAA_Log_Start"
+Public QCAA_WordLimit As Long
+Public QCAA_Silent As Boolean
+Public QCAA_SilentLimit As Long
+Public QCAARangeCapacity As Long
+Public QCAA_JudgementWords As Long
+
+' ============================================================
+' PUBLIC MACRO
+' ============================================================
+
+Public Sub QCAA_Word_Count_Tool()
+    QCAA_Run ""
+End Sub
+
+' Shared entry point: "1".."4" runs that output without the input box,
+' "" shows the prompt. Used by the ribbon button and the test harness.
+Public Sub QCAA_Run(ByVal presetChoice As String)
+    Dim doc As Document
+    Dim qcaaCount As Long
+    Dim standardCount As Long
+    Dim difference As Long
+    Dim worstCase As Long
+    Dim statedCount As Long
+    Dim statedPhrase As String
+    Dim msg As String
+    Dim choice As Variant
+    Dim prompt As String
+    On Error GoTo ErrorHandler
+    If Application.Documents.Count = 0 Then
+        QCAA_Say "Open the document you want to count, then run the tool again.", _
+                 vbInformation, "QCAA Word Count Tool"
+        Exit Sub
+    End If
+    On Error Resume Next
+    Set doc = ActiveDocument
+    Err.Clear
+    On Error GoTo ErrorHandler
+    If doc Is Nothing Then
+        QCAA_Say "Click into the document you want to count, then run the tool again.", _
+                 vbInformation, "QCAA Word Count Tool"
+        Exit Sub
+    End If
+    Application.ScreenUpdating = False
+    Application.StatusBar = "QCAA Word Count Tool: building exclusion ranges..."
+    QCAA_BuildExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: counting included words, including text boxes..."
+    qcaaCount = QCAA_CountIncludedWords(doc)
+    ' Word's own count is only a reference figure. On a document Word refuses
+    ' to measure (protected or damaged), report the QCAA count rather than
+    ' stopping with an error.
+    standardCount = -1
+    On Error Resume Next
+    standardCount = doc.ComputeStatistics(wdStatisticWords, True)
+    If Err.Number <> 0 Then
+        standardCount = -1
+        Err.Clear
+    End If
+    On Error GoTo ErrorHandler
+    difference = standardCount - qcaaCount
+    worstCase = qcaaCount + QCAA_JudgementWords
+    ' A student often types "Word count: 796" on the title page. Compare the
+    ' detected count with it so a mismatch is visible straight away.
+    statedCount = QCAA_FindStatedWordCount(doc, statedPhrase)
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    msg = QCAA_CountMessage(qcaaCount, standardCount, worstCase, statedCount, statedPhrase)
+    QCAA_Say msg, vbInformation, "QCAA Word Count Tool"
+    prompt = "Optional: choose an output to generate." & vbCrLf & vbCrLf & _
+             "Press Cancel or leave blank for count only / no output." & vbCrLf & vbCrLf & _
+             "1 = Highlighted exclusion copy" & vbCrLf & _
+             "2 = Deleted-exclusions copy with log" & vbCrLf & _
+             "3 = Combined copy: deleted-log version followed by highlighted version" & vbCrLf & _
+             "4 = Excess-word highlight copy only" & vbCrLf & vbCrLf & _
+             "Enter 1, 2, 3 or 4."
+    If presetChoice <> "" Then
+        QCAA_ExecuteOutput presetChoice, doc, qcaaCount
+        Exit Sub
+    End If
+    choice = InputBox(prompt, "QCAA Word Count Tool")
+    QCAA_ExecuteOutput Trim$(CStr(choice)), doc, qcaaCount
+    Exit Sub
+ErrorHandler:
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    ' ATTRIBUTION LINE 2 of 2 - the same credit, shown if the tool fails.
+    QCAA_Say "QCAA Word Count Tool stopped unexpectedly." & vbCrLf & vbCrLf & _
+           "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & _
+           "Made by Edward Carroll and DeepSeek AI", _
+           vbExclamation, "QCAA Word Count Tool"
+End Sub
+
+Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount As Long, _
+                                   ByVal worstCase As Long, ByVal statedCount As Long, _
+                                   ByVal statedPhrase As String) As String
+    ' Everything the first popup says. Kept in one function so the wording can
+    ' be read back by the test harness without opening a modal message box.
+    Dim msg As String
+    Dim difference As Long
+    difference = standardCount - qcaaCount
+    msg = "QCAA-adjusted word count: " & qcaaCount & vbCrLf
+    If statedCount > 0 Then
+        msg = msg & "Count written in the document (" & statedPhrase & "): " & statedCount
+        If statedCount = qcaaCount Then
+            msg = msg & " - matches" & vbCrLf
+        Else
+            msg = msg & " - off by " & Abs(statedCount - qcaaCount)
+            If statedCount > qcaaCount Then
+                msg = msg & " (the document states more than was detected)" & vbCrLf
+            Else
+                msg = msg & " (the document states fewer than was detected)" & vbCrLf
+            End If
+        End If
+    End If
+    If standardCount >= 0 Then
+        msg = msg & "Standard Word count (includes text boxes and notes): " & standardCount & vbCrLf
+    Else
+        msg = msg & "Standard Word count: not available for this document" & vbCrLf
+    End If
+    msg = msg & _
+          "Worst case (also counts captions, raw-data tables and web links): " & worstCase & vbCrLf & _
+          "Included: body " & QCAA_BodyWords & " | tables " & QCAA_TableWords & " | notes " & QCAA_NoteWordsCount & " | text boxes " & QCAA_TextBoxWordsCount & vbCrLf & _
+          "Excluded words: sections/captions/links " & QCAA_ExclMajorWords & " | numbers/symbols " & QCAA_ExclNumberWords & " | citations " & QCAA_ExclCitationWords & vbCrLf
+    If standardCount >= 0 Then
+        msg = msg & "Difference: " & difference & vbCrLf
+    End If
+    msg = msg & vbCrLf & _
+          "Excluded from adjusted count:" & vbCrLf & _
+          "- numbers, decimals, inequalities, ranges and scientific notation-style values" & vbCrLf & _
+          "- mathematical operators, Greek-letter symbols and symbol-only items" & vbCrLf & _
+          "- equation objects" & vbCrLf & _
+          "- table and figure captions" & vbCrLf & _
+          "- raw and processed data tables" & vbCrLf & _
+          "- live Word citation fields" & vbCrLf & _
+          "- table of contents paragraphs" & vbCrLf & _
+          "- typed in-text citations such as (Smith, 2020)" & vbCrLf & _
+          "- web links and email addresses" & vbCrLf & _
+          "- abstract, reference list and bibliography sections" & vbCrLf & _
+          "- appendices" & vbCrLf & _
+          "- title pages (a page break at the top, or a short block of Word count / Date / Prepared by / Name lines)" & vbCrLf & _
+          "- headers, footers and page numbers" & vbCrLf & vbCrLf & _
+          "Included: headings, body text, table text that is not raw data, footnotes, endnotes and body text boxes." & vbCrLf & _
+          "Use output option 1 to check borderline cases before relying on the count."
+    If qcaaCount = 0 And standardCount > 0 Then
+        msg = msg & vbCrLf & vbCrLf & _
+              "Warning: every word in this document was excluded, which almost always means a rule" & vbCrLf & _
+              "matched more than it should. Run output option 1 and check the highlighting before" & vbCrLf & _
+              "reporting this count."
+    End If
+    ' ATTRIBUTION LINE 1 of 2 - change the wording here if you want it to say
+    ' something else.
+    msg = msg & vbCrLf & vbCrLf & "Made by Edward Carroll and DeepSeek AI"
+    QCAA_CountMessage = msg
+End Function
+
+Public Sub QCAA_ExecuteOutput(ByVal choice As String, ByVal doc As Document, ByVal qcaaCount As Long)
+    choice = Trim$(choice)
+    If choice = "" Then Exit Sub
+    Select Case choice
+        Case "1"
+            QCAA_CreateHighlightedCopy doc, qcaaCount
+        Case "2"
+            QCAA_CreateDeletedCopyWithLog doc, qcaaCount, True
+        Case "3"
+            QCAA_CreateCombinedCopy doc, qcaaCount
+        Case "4"
+            QCAA_WordLimit = QCAA_AskWordLimit()
+            QCAA_CreateExcessWordCopy doc, qcaaCount
+        Case Else
+            QCAA_Say "No output was generated. Please run the macro again and enter 1, 2, 3 or 4, or press Cancel for count only.", _
+                    vbExclamation, "QCAA Word Count Tool"
+    End Select
+End Sub
+
+Public Sub QCAA_Say(ByVal text As String, ByVal buttons As Long, ByVal title As String)
+    If QCAA_Silent Then Exit Sub
+    MsgBox text, buttons, title
+End Sub
+
+Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long)
+    Dim copyDoc As Document
+    Dim rangeCount As Long
+    Dim citationFieldCount As Long
+    On Error GoTo ErrorHandler
+    Application.ScreenUpdating = False
+    Application.StatusBar = "QCAA Word Count Tool: creating highlighted copy..."
+    Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_ClearExistingHighlighting copyDoc
+    copyDoc.Activate
+    QCAA_BuildExclusions copyDoc
+    rangeCount = QCAARangeCount
+    QCAA_ApplyExclusionHighlights copyDoc
+    citationFieldCount = QCAA_HighlightCitationFieldsDirectly(copyDoc)
+    QCAA_HighlightHeadersAndFooters copyDoc
+    QCAA_InsertHighlightLegend copyDoc, rangeCount, citationFieldCount
+    copyDoc.Activate
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Highlighted exclusion copy created as a new unsaved document." & vbCrLf & vbCrLf & _
+           "Original QCAA-adjusted count: " & originalQcaaCount & vbCrLf & _
+           "Merged exclusion ranges highlighted: " & rangeCount & vbCrLf & _
+           "Live citation fields highlighted directly: " & citationFieldCount, _
+           vbInformation, "QCAA Word Count Tool"
+    Exit Sub
+ErrorHandler:
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Could not create the highlighted copy." & vbCrLf & vbCrLf & _
+           "Error " & Err.Number & ": " & Err.Description, _
+           vbExclamation, "QCAA Word Count Tool"
+End Sub
+
+Public Sub QCAA_ApplyExclusionHighlights(ByVal doc As Document)
+    Dim i As Long
+    Dim rng As Range
+    Dim colour As WdColorIndex
+    If QCAARangeCount = 0 Then Exit Sub
+    For i = 1 To QCAARangeCount
+        If i Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: highlighting exclusion range " & i & " of " & QCAARangeCount & "..."
+            DoEvents
+        End If
+        If QCAARanges(i).category <> "CitationField" Then
+            If QCAARanges(i).category = "NumberSymbol" Then
+                If QCAA_RangeIsInsideWord(doc, QCAARanges(i).startPos, QCAARanges(i).endPos) Then GoTo NextRange
+                colour = wdTurquoise
+            Else
+                colour = wdYellow
+            End If
+            On Error Resume Next
+            Set rng = doc.Range(QCAARanges(i).startPos, QCAARanges(i).endPos)
+            rng.HighlightColorIndex = colour
+            Err.Clear
+            On Error GoTo 0
+        End If
+NextRange:
+    Next i
+End Sub
+
+Public Sub QCAA_HighlightHeadersAndFooters(ByVal doc As Document)
+    Dim sec As Section
+    Dim hf As HeaderFooter
+    On Error Resume Next
+    For Each sec In doc.Sections
+        For Each hf In sec.Headers
+            If hf.Exists Then hf.Range.HighlightColorIndex = wdPink
+            Err.Clear
+        Next hf
+        For Each hf In sec.Footers
+            If hf.Exists Then hf.Range.HighlightColorIndex = wdPink
+            Err.Clear
+        Next hf
+    Next sec
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_InsertHighlightLegend(ByVal doc As Document, ByVal rangeCount As Long, ByVal citationFieldCount As Long)
+    Dim intro As String
+    intro = "Highlighted exclusion copy" & vbCrLf & _
+            "Yellow = citations, equations, captions, contents, abstract, references, bibliography or appendices" & vbCrLf & _
+            "Turquoise = excluded numbers, mathematical operators, Greek-letter symbols or symbol characters" & vbCrLf & _
+            "Pink = excluded headers and footers" & vbCrLf & _
+            "Live Word citation fields are highlighted directly to avoid shifted highlighting." & vbCrLf & _
+            "Inline number/symbol detection skips paragraphs containing live Word fields to avoid random highlights." & vbCrLf & _
+            "Merged exclusion ranges highlighted: " & rangeCount & vbCrLf & _
+            "Live citation fields highlighted directly: " & citationFieldCount & vbCrLf & _
+            String(70, "-") & vbCrLf & vbCrLf
+    On Error Resume Next
+    doc.Range(0, 0).InsertBefore intro
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
+Public Function QCAA_CreateDeletedCopyWithLog(ByVal originalDoc As Document, _
+                                               ByVal originalQcaaCount As Long, _
+                                               ByVal showMessage As Boolean) As Document
+    Dim copyDoc As Document
+    Dim logStart As Long
+    Dim cleanCount As Long
+    On Error GoTo ErrorHandler
+    Application.ScreenUpdating = False
+    Application.StatusBar = "QCAA Word Count Tool: creating deleted-exclusions copy..."
+    Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_ClearExistingHighlighting copyDoc
+    copyDoc.Activate
+    QCAA_BuildExclusions copyDoc
+    logStart = QCAA_CreateDeletionLogPage(copyDoc)
+    QCAA_CopyDeletedRangesToLog copyDoc, logStart
+    QCAA_CopyHeadersFootersToLog copyDoc
+    QCAA_DeleteExcludedRanges copyDoc, logStart
+    QCAA_ClearHeadersAndFooters copyDoc
+    QCAA_TidyDocumentSpacingBefore copyDoc, logStart
+    If copyDoc.Bookmarks.Exists(QCAA_LOG_BOOKMARK) Then
+        logStart = copyDoc.Bookmarks(QCAA_LOG_BOOKMARK).Start
+    End If
+    QCAA_BuildExclusions copyDoc
+    cleanCount = QCAA_CountIncludedWordsBeforePosition(copyDoc, logStart)
+    copyDoc.Activate
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    If showMessage Then
+        QCAA_Say "Deleted-exclusions copy created as a new unsaved document." & vbCrLf & vbCrLf & _
+               "Original QCAA-adjusted count: " & originalQcaaCount & vbCrLf & _
+               "Approximate cleaned main response count: " & cleanCount & vbCrLf & vbCrLf & _
+               "The log page is for checking and should not be included in a normal Word count.", _
+               vbInformation, "QCAA Word Count Tool"
+    End If
+    Set QCAA_CreateDeletedCopyWithLog = copyDoc
+    Exit Function
+ErrorHandler:
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Could not create the deleted-exclusions copy." & vbCrLf & vbCrLf & _
+           "Error " & Err.Number & ": " & Err.Description, _
+           vbExclamation, "QCAA Word Count Tool"
+    Set QCAA_CreateDeletedCopyWithLog = Nothing
+End Function
+
+Public Function QCAA_CreateDeletionLogPage(ByVal doc As Document) As Long
+    Dim endRng As Range
+    Dim startPos As Long
+    Dim bmRng As Range
+    ' Inserting at the very end fails, or lands inside the last cell, when the
+    ' document finishes with a table, so make sure there is a paragraph after
+    ' the content first.
+    On Error Resume Next
+    If doc.Tables.Count > 0 Then
+        If doc.Tables(doc.Tables.Count).Range.End >= doc.Content.End - 1 Then
+            doc.Content.InsertParagraphAfter
+        End If
+    End If
+    Err.Clear
+    Set endRng = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+    startPos = endRng.Start
+    If doc.Bookmarks.Exists(QCAA_LOG_BOOKMARK) Then
+        doc.Bookmarks(QCAA_LOG_BOOKMARK).Delete
+    End If
+    Set bmRng = doc.Range(startPos, startPos)
+    doc.Bookmarks.Add Name:=QCAA_LOG_BOOKMARK, Range:=bmRng
+    endRng.InsertBreak Type:=wdPageBreak
+    endRng.Collapse wdCollapseEnd
+    endRng.InsertAfter "Deleted-exclusions version" & vbCrLf & _
+                       "Excluded material removed from main response" & vbCrLf & _
+                       "Major excluded ranges are copied below. Inline numbers and symbols are removed but not individually logged to reduce processing load." & vbCrLf & _
+                       String(70, "-") & vbCrLf & vbCrLf
+    QCAA_CreateDeletionLogPage = startPos
+End Function
+
+Public Sub QCAA_CopyDeletedRangesToLog(ByVal doc As Document, ByVal logStart As Long)
+    Dim i As Long
+    Dim src As Range
+    Dim dest As Range
+    Dim startPos As Long
+    Dim endPos As Long
+    Dim inlineCount As Long
+    If QCAARangeCount = 0 Then Exit Sub
+    inlineCount = 0
+    For i = 1 To QCAARangeCount
+        If i Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: copying exclusion log range " & i & " of " & QCAARangeCount & "..."
+            DoEvents
+        End If
+        If QCAARanges(i).category = "NumberSymbol" Then
+            inlineCount = inlineCount + 1
+        Else
+            startPos = QCAARanges(i).startPos
+            endPos = QCAARanges(i).endPos
+            If endPos > logStart Then endPos = logStart
+            If endPos > startPos Then
+                Set src = doc.Range(startPos, endPos)
+                Set dest = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+                dest.InsertAfter "[" & QCAARanges(i).reason & "]" & vbCrLf
+                dest.Collapse wdCollapseEnd
+                Set dest = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+                dest.FormattedText = src.FormattedText
+                dest.Collapse wdCollapseEnd
+                Set dest = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+                dest.InsertAfter vbCrLf & String(40, "-") & vbCrLf
+            End If
+        End If
+    Next i
+    If inlineCount > 0 Then
+        Set dest = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+        dest.InsertAfter "[Inline number/symbol exclusions]" & vbCrLf & _
+                         inlineCount & " merged inline number/symbol ranges were removed from the main response but not individually copied to this log." & vbCrLf & _
+                         String(40, "-") & vbCrLf
+    End If
+End Sub
+
+Public Sub QCAA_DeleteExcludedRanges(ByVal doc As Document, ByVal logStart As Long)
+    Dim i As Long
+    Dim rng As Range
+    Dim startPos As Long
+    Dim endPos As Long
+    If QCAARangeCount = 0 Then Exit Sub
+    For i = QCAARangeCount To 1 Step -1
+        If i Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: deleting exclusion range " & i & "..."
+            DoEvents
+        End If
+        startPos = QCAARanges(i).startPos
+        endPos = QCAARanges(i).endPos
+        If endPos > logStart Then endPos = logStart
+        If endPos > startPos Then
+            If QCAARanges(i).category <> "NumberSymbol" Or Not QCAA_RangeIsInsideWord(doc, startPos, endPos) Then
+                On Error Resume Next
+                Set rng = doc.Range(startPos, endPos)
+                rng.Delete
+                Err.Clear
+                On Error GoTo 0
+            End If
+        End If
+    Next i
+End Sub
+
+Public Sub QCAA_CopyHeadersFootersToLog(ByVal doc As Document)
+    Dim sec As Section
+    Dim hf As HeaderFooter
+    Dim dest As Range
+    On Error Resume Next
+    For Each sec In doc.Sections
+        For Each hf In sec.Headers
+            If hf.Exists Then
+                If Len(Trim$(hf.Range.text)) > 2 Then
+                    Set dest = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+                    dest.InsertAfter "[Header/footer material]" & vbCrLf
+                    dest.Collapse wdCollapseEnd
+                    dest.FormattedText = hf.Range.FormattedText
+                    dest.Collapse wdCollapseEnd
+                    dest.InsertAfter vbCrLf & String(40, "-") & vbCrLf
+                End If
+            End If
+            Err.Clear
+        Next hf
+        For Each hf In sec.Footers
+            If hf.Exists Then
+                If Len(Trim$(hf.Range.text)) > 2 Then
+                    Set dest = doc.Range(doc.Content.End - 1, doc.Content.End - 1)
+                    dest.InsertAfter "[Header/footer material]" & vbCrLf
+                    dest.Collapse wdCollapseEnd
+                    dest.FormattedText = hf.Range.FormattedText
+                    dest.Collapse wdCollapseEnd
+                    dest.InsertAfter vbCrLf & String(40, "-") & vbCrLf
+                End If
+            End If
+            Err.Clear
+        Next hf
+    Next sec
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_ClearHeadersAndFooters(ByVal doc As Document)
+    Dim sec As Section
+    Dim hf As HeaderFooter
+    On Error Resume Next
+    For Each sec In doc.Sections
+        For Each hf In sec.Headers
+            If hf.Exists Then
+                hf.LinkToPrevious = False
+                hf.Range.Delete
+            End If
+            Err.Clear
+        Next hf
+        For Each hf In sec.Footers
+            If hf.Exists Then
+                hf.LinkToPrevious = False
+                hf.Range.Delete
+            End If
+            Err.Clear
+        Next hf
+    Next sec
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_TidyDocumentSpacingBefore(ByVal doc As Document, ByVal stopPos As Long)
+    Dim rng As Range
+    If stopPos <= 1 Then Exit Sub
+    Set rng = doc.Range(0, stopPos)
+    On Error Resume Next
+    With rng.Find
+        .ClearFormatting
+        .Replacement.ClearFormatting
+        .text = " {2,}"
+        .Replacement.text = " "
+        .Forward = True
+        .Wrap = wdFindStop
+        .MatchWildcards = True
+        .Execute Replace:=wdReplaceAll
+    End With
+    Set rng = doc.Range(0, stopPos)
+    With rng.Find
+        .ClearFormatting
+        .Replacement.ClearFormatting
+        .text = " ^13"
+        .Replacement.text = "^13"
+        .Forward = True
+        .Wrap = wdFindStop
+        .MatchWildcards = False
+        .Execute Replace:=wdReplaceAll
+    End With
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_CreateCombinedCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long)
+    Dim outputDoc As Document
+    On Error GoTo ErrorHandler
+    Set outputDoc = QCAA_CreateDeletedCopyWithLog(originalDoc, originalQcaaCount, False)
+    If outputDoc Is Nothing Then Exit Sub
+    Application.ScreenUpdating = False
+    Application.StatusBar = "QCAA Word Count Tool: appending highlighted copy..."
+    QCAA_AppendHighlightedSection outputDoc, originalDoc
+    outputDoc.Activate
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Combined copy created as a new unsaved document." & vbCrLf & vbCrLf & _
+           "Section 1 contains the deleted-exclusions version and log." & vbCrLf & _
+           "Section 2 contains the highlighted-exclusion version.", _
+           vbInformation, "QCAA Word Count Tool"
+    Exit Sub
+ErrorHandler:
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Could not create the combined copy." & vbCrLf & vbCrLf & _
+           "Error " & Err.Number & ": " & Err.Description, _
+           vbExclamation, "QCAA Word Count Tool"
+End Sub
+
+Public Sub QCAA_AppendHighlightedSection(ByVal outputDoc As Document, ByVal originalDoc As Document)
+    Dim tempDoc As Document
+    Dim dest As Range
+    Dim citationFieldCount As Long
+    On Error GoTo CleanFail
+    Set tempDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_ClearExistingHighlighting tempDoc
+    tempDoc.Activate
+    QCAA_BuildExclusions tempDoc
+    QCAA_ApplyExclusionHighlights tempDoc
+    citationFieldCount = QCAA_HighlightCitationFieldsDirectly(tempDoc)
+    QCAA_HighlightHeadersAndFooters tempDoc
+    QCAA_InsertHighlightLegend tempDoc, QCAARangeCount, citationFieldCount
+    outputDoc.Activate
+    Set dest = outputDoc.Range(outputDoc.Content.End - 1, outputDoc.Content.End - 1)
+    dest.InsertBreak Type:=wdSectionBreakNextPage
+    dest.Collapse wdCollapseEnd
+    Set dest = outputDoc.Range(outputDoc.Content.End - 1, outputDoc.Content.End - 1)
+    dest.InsertAfter "SECTION 2 - Highlighted-exclusion version" & vbCrLf & _
+                     "The following copy shows excluded material using highlighting." & vbCrLf & _
+                     String(70, "-") & vbCrLf & vbCrLf
+    dest.Collapse wdCollapseEnd
+    Set dest = outputDoc.Range(outputDoc.Content.End - 1, outputDoc.Content.End - 1)
+    dest.FormattedText = tempDoc.Range.FormattedText
+    tempDoc.Close SaveChanges:=wdDoNotSaveChanges
+    outputDoc.Activate
+    Exit Sub
+CleanFail:
+    On Error Resume Next
+    If Not tempDoc Is Nothing Then tempDoc.Close SaveChanges:=wdDoNotSaveChanges
+    outputDoc.Activate
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_CreateExcessWordCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long)
+    Dim copyDoc As Document
+    Dim overLimitCount As Long
+    On Error GoTo ErrorHandler
+    Application.ScreenUpdating = False
+    Application.StatusBar = "QCAA Word Count Tool: creating excess-word copy..."
+    Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_ClearExistingHighlighting copyDoc
+    copyDoc.Activate
+    QCAA_BuildExclusions copyDoc
+    overLimitCount = 0
+    If originalQcaaCount > QCAA_WordLimit Then
+        overLimitCount = QCAA_HighlightIncludedWordsAfterLimit(copyDoc, QCAA_WordLimit)
+    End If
+    copyDoc.Activate
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Excess-word highlight copy created as a new unsaved document." & vbCrLf & vbCrLf & _
+           "Original QCAA-adjusted count: " & originalQcaaCount & vbCrLf & _
+           "Word limit used: " & QCAA_WordLimit & vbCrLf & _
+           "Included words after the limit highlighted: " & overLimitCount, _
+           vbInformation, "QCAA Word Count Tool"
+    Exit Sub
+ErrorHandler:
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_Say "Could not create the excess-word copy." & vbCrLf & vbCrLf & _
+           "Error " & Err.Number & ": " & Err.Description, _
+           vbExclamation, "QCAA Word Count Tool"
+End Sub
+
+Public Function QCAA_HighlightIncludedWordsAfterLimit(ByVal doc As Document, ByVal wordLimit As Long) As Long
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim regex As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim tokenStart As Long
+    Dim tokenEnd As Long
+    Dim includedCount As Long
+    Dim highlightedCount As Long
+    Dim rng As Range
+    Dim paraCounter As Long
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = True
+        .IgnoreCase = True
+        .pattern = QCAA_WordPattern
+    End With
+    includedCount = 0
+    highlightedCount = 0
+    paraCounter = 0
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 50 = 0 Then
+            Application.StatusBar = "QCAA Word Count Tool: highlighting excess words in paragraph " & paraCounter & "..."
+            DoEvents
+        End If
+        paraText = QCAA_CountText(para.Range.text)
+        If regex.Test(paraText) Then
+            Set matches = regex.Execute(paraText)
+            For Each m In matches
+                tokenStart = para.Range.Start + m.FirstIndex
+                tokenEnd = tokenStart + m.Length
+                If Not QCAA_IsRangeOverlappingExcluded(tokenStart, tokenEnd) Then
+                    includedCount = includedCount + 1
+                    If includedCount > wordLimit Then
+                        Set rng = doc.Range(tokenStart, tokenEnd)
+                        rng.HighlightColorIndex = wdBrightGreen
+                        highlightedCount = highlightedCount + 1
+                    End If
+                End If
+            Next m
+        End If
+    Next para
+    highlightedCount = highlightedCount + QCAA_HighlightTextBoxWordsAfterLimit(doc, wordLimit, includedCount)
+    QCAA_HighlightIncludedWordsAfterLimit = highlightedCount
+End Function
+
+Public Function QCAA_HighlightTextBoxWordsAfterLimit(ByVal doc As Document, ByVal wordLimit As Long, ByRef includedCount As Long) As Long
+    ' Walks body text boxes only, exactly like QCAA_CountTextBoxWords. The old
+    ' version walked every text-frame story, which includes header and footer
+    ' banners that the count never includes, so the highlight positions
+    ' drifted away from the counted words.
+    Dim shp As Shape
+    Dim i As Long
+    Dim highlightedCount As Long
+    On Error Resume Next
+    For i = 1 To doc.Shapes.Count
+        Err.Clear
+        Set shp = doc.Shapes(i)
+        If Err.Number = 0 Then
+            If shp.TextFrame.HasText Then
+                highlightedCount = highlightedCount + QCAA_HighlightTextRunAfterLimit(shp.TextFrame.TextRange, wordLimit, includedCount)
+            End If
+            If shp.Type = msoGroup Then
+                highlightedCount = highlightedCount + QCAA_HighlightGroupAfterLimit(shp, wordLimit, includedCount)
+            End If
+        End If
+        Err.Clear
+    Next i
+    On Error GoTo 0
+    QCAA_HighlightTextBoxWordsAfterLimit = highlightedCount
+End Function
+
+Public Function QCAA_HighlightGroupAfterLimit(ByVal shp As Shape, ByVal wordLimit As Long, ByRef includedCount As Long) As Long
+    Dim child As Shape
+    Dim i As Long
+    Dim highlightedCount As Long
+    On Error Resume Next
+    For i = 1 To shp.GroupItems.Count
+        Err.Clear
+        Set child = shp.GroupItems(i)
+        If Err.Number = 0 Then
+            If child.TextFrame.HasText Then
+                highlightedCount = highlightedCount + QCAA_HighlightTextRunAfterLimit(child.TextFrame.TextRange, wordLimit, includedCount)
+            End If
+        End If
+        Err.Clear
+    Next i
+    On Error GoTo 0
+    QCAA_HighlightGroupAfterLimit = highlightedCount
+End Function
+
+Public Function QCAA_HighlightTextRunAfterLimit(ByVal textRange As Range, ByVal wordLimit As Long, ByRef includedCount As Long) As Long
+    ' Mirrors QCAA_WordCountInText: same token pattern, same citation and
+    ' link skipping, so highlighting starts at the same word the count does.
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim words As Object
+    Dim urls As Object
+    Dim m As Object
+    Dim u As Object
+    Dim rng As Range
+    Dim inside As Boolean
+    Dim highlightedCount As Long
+    On Error Resume Next
+    If textRange Is Nothing Then GoTo SafeExit
+    Set words = QCAA_Regex(QCAA_WordPattern)
+    Set urls = QCAA_Regex("(https?://|www\.)[^\s<>]+")
+    For Each para In textRange.Paragraphs
+        paraText = QCAA_CountText(para.Range.text)
+        If Not QCAA_TextLooksLikeCitation(paraText) Then
+            If words.Test(paraText) Then
+                For Each m In words.Execute(paraText)
+                    inside = False
+                    If urls.Test(paraText) Then
+                        For Each u In urls.Execute(paraText)
+                            If m.FirstIndex < u.FirstIndex + u.Length And m.FirstIndex + m.Length > u.FirstIndex Then
+                                inside = True
+                                Exit For
+                            End If
+                        Next u
+                    End If
+                    If Not inside Then
+                        includedCount = includedCount + 1
+                        If includedCount > wordLimit Then
+                            Set rng = para.Range.Duplicate
+                            rng.SetRange Start:=para.Range.Start + m.FirstIndex, End:=para.Range.Start + m.FirstIndex + m.Length
+                            rng.HighlightColorIndex = wdBrightGreen
+                            highlightedCount = highlightedCount + 1
+                        End If
+                    End If
+                Next m
+            End If
+        End If
+    Next para
+SafeExit:
+    QCAA_HighlightTextRunAfterLimit = highlightedCount
+End Function
+
+Public Function QCAA_MakeFormattedCopy(ByVal sourceDoc As Document) As Document
+    Dim newDoc As Document
+    Set newDoc = Documents.Add
+    newDoc.Range.FormattedText = sourceDoc.Range.FormattedText
+    QCAA_CopyHeadersFooters sourceDoc, newDoc
+    Set QCAA_MakeFormattedCopy = newDoc
+End Function
+
+Public Sub QCAA_ClearExistingHighlighting(ByVal doc As Document)
+    Dim sec As Section
+    Dim hf As HeaderFooter
+    On Error Resume Next
+    doc.StoryRanges(wdMainTextStory).HighlightColorIndex = wdNoHighlight
+    For Each sec In doc.Sections
+        For Each hf In sec.Headers
+            If hf.Exists Then hf.Range.HighlightColorIndex = wdNoHighlight
+            Err.Clear
+        Next hf
+        For Each hf In sec.Footers
+            If hf.Exists Then hf.Range.HighlightColorIndex = wdNoHighlight
+            Err.Clear
+        Next hf
+    Next sec
+    On Error GoTo 0
+End Sub
+
+Public Sub QCAA_CopyHeadersFooters(ByVal sourceDoc As Document, ByVal targetDoc As Document)
+    Dim i As Long
+    Dim j As Long
+    Dim sectionCount As Long
+    On Error Resume Next
+    sectionCount = sourceDoc.Sections.count
+    If targetDoc.Sections.count < sectionCount Then sectionCount = targetDoc.Sections.count
+    For i = 1 To sectionCount
+        For j = 1 To 3
+            If sourceDoc.Sections(i).Headers(j).Exists Then
+                targetDoc.Sections(i).Headers(j).LinkToPrevious = False
+                targetDoc.Sections(i).Headers(j).Range.FormattedText = sourceDoc.Sections(i).Headers(j).Range.FormattedText
+                targetDoc.Sections(i).Headers(j).Range.ParagraphFormat.SpaceAfter = 0
+            End If
+            If sourceDoc.Sections(i).Footers(j).Exists Then
+                targetDoc.Sections(i).Footers(j).LinkToPrevious = False
+                targetDoc.Sections(i).Footers(j).Range.FormattedText = sourceDoc.Sections(i).Footers(j).Range.FormattedText
+                targetDoc.Sections(i).Footers(j).Range.ParagraphFormat.SpaceAfter = 0
+            End If
+            Err.Clear
+        Next j
+    Next i
+    On Error GoTo 0
+End Sub
+
+Public Function QCAA_AskWordLimit() As Long
+    Dim answer As String
+    If QCAA_Silent Then
+        If QCAA_SilentLimit > 0 Then
+            QCAA_AskWordLimit = QCAA_SilentLimit
+        Else
+            QCAA_AskWordLimit = QCAA_DEFAULT_WORD_LIMIT
+        End If
+        Exit Function
+    End If
+    Dim value As Long
+    answer = InputBox("Enter the word limit for this task (for example 2000)." & vbCrLf & vbCrLf & _
+                      "Leave blank or press Cancel to use " & QCAA_DEFAULT_WORD_LIMIT & ".", _
+                      "QCAA Word Count Tool - word limit", CStr(QCAA_DEFAULT_WORD_LIMIT))
+    answer = Trim$(answer)
+    If answer = "" Then
+        QCAA_AskWordLimit = QCAA_DEFAULT_WORD_LIMIT
+        Exit Function
+    End If
+    If IsNumeric(answer) Then
+        value = CLng(Val(answer))
+        If value > 0 Then
+            QCAA_AskWordLimit = value
+            Exit Function
+        End If
+    End If
+    QCAA_Say "That is not a valid word limit, so " & QCAA_DEFAULT_WORD_LIMIT & " will be used.", vbExclamation, "QCAA Word Count Tool"
+    QCAA_AskWordLimit = QCAA_DEFAULT_WORD_LIMIT
+End Function
+
+Public Sub QCAA_RibbonRun(ByVal control As Object)
+    QCAA_Word_Count_Tool
+End Sub
+
+' ============================================================
+' UPDATE CHECK
+' ------------------------------------------------------------
+' The "Check for updates" button reads version.json from the
+' GitHub repository and compares it with QCAA_TOOL_VERSION.
+' Nothing is downloaded or installed: if a newer version exists
+' the teacher is offered the download page.
+' ============================================================
+
+Public Sub QCAA_RibbonCheckUpdates(ByVal control As Object)
+    QCAA_CheckForUpdates
+End Sub
+
+Public Function QCAA_VersionFileUrl() As String
+    QCAA_VersionFileUrl = "https://raw.githubusercontent.com/" & QCAA_UPDATE_OWNER & "/" & _
+        QCAA_UPDATE_REPO & "/" & QCAA_UPDATE_BRANCH & "/version.json"
+End Function
+
+Public Function QCAA_ReleasesPageUrl() As String
+    QCAA_ReleasesPageUrl = "https://github.com/" & QCAA_UPDATE_OWNER & "/" & _
+        QCAA_UPDATE_REPO & "/releases/latest"
+End Function
+
+Public Sub QCAA_CheckForUpdates()
+    Dim body As String
+    Dim remoteVersion As String
+    Dim downloadUrl As String
+    Dim notes As String
+    Dim question As String
+    Dim comparison As Long
+
+    If QCAA_UPDATE_OWNER = "REPLACE_OWNER" Or QCAA_UPDATE_REPO = "REPLACE_REPO" Then
+        QCAA_Say "This copy of the QCAA Word Count Tool is not pointed at a download site yet, " & _
+                 "so it cannot check for updates." & vbCrLf & vbCrLf & _
+                 "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
+        Exit Sub
+    End If
+
+    Screen.MousePointer = vbHourglass
+    If Not QCAA_HttpGet(QCAA_VersionFileUrl(), body) Then
+        Screen.MousePointer = vbDefault
+        QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
+                 "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
+                 QCAA_ReleasesPageUrl() & vbCrLf & vbCrLf & _
+                 "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
+        Exit Sub
+    End If
+    Screen.MousePointer = vbDefault
+
+    remoteVersion = QCAA_JsonString(body, "version")
+    If remoteVersion = "" Then
+        QCAA_Say "The update server answered, but the published version number could not be read " & _
+                 "from it." & vbCrLf & vbCrLf & _
+                 "Installed version: " & QCAA_TOOL_VERSION & vbCrLf & _
+                 "Download page: " & QCAA_ReleasesPageUrl(), vbExclamation, "Check for updates"
+        Exit Sub
+    End If
+
+    downloadUrl = QCAA_JsonString(body, "url")
+    If downloadUrl = "" Then downloadUrl = QCAA_ReleasesPageUrl()
+    notes = QCAA_JsonString(body, "notes")
+
+    comparison = QCAA_CompareVersions(QCAA_TOOL_VERSION, remoteVersion)
+    If comparison < 0 Then
+        question = "A newer version of the QCAA Word Count Tool is available." & vbCrLf & vbCrLf & _
+                   "Installed:  " & QCAA_TOOL_VERSION & vbCrLf & _
+                   "Latest:     " & remoteVersion & vbCrLf & vbCrLf
+        If notes <> "" Then question = question & notes & vbCrLf & vbCrLf
+        question = question & "Open the download page now?" & vbCrLf & vbCrLf & _
+                   "Save your work and close Word before running the installer."
+        If QCAA_Silent Then Exit Sub
+        If MsgBox(question, vbYesNo + vbQuestion, "Check for updates") = vbYes Then
+            QCAA_OpenUrl downloadUrl
+        End If
+    ElseIf comparison = 0 Then
+        QCAA_Say "This copy is up to date." & vbCrLf & vbCrLf & _
+                 "Version " & QCAA_TOOL_VERSION, vbInformation, "Check for updates"
+    Else
+        QCAA_Say "This copy is newer than the published version." & vbCrLf & vbCrLf & _
+                 "Installed:  " & QCAA_TOOL_VERSION & vbCrLf & _
+                 "Published:  " & remoteVersion, vbInformation, "Check for updates"
+    End If
+End Sub
+
+' Reads the first string value for a key in a small flat JSON object.
+Public Function QCAA_JsonString(ByVal body As String, ByVal key As String) As String
+    Dim keyPos As Long
+    Dim colonPos As Long
+    Dim openPos As Long
+    Dim closePos As Long
+    QCAA_JsonString = ""
+    keyPos = InStr(1, body, """" & key & """", vbTextCompare)
+    If keyPos = 0 Then Exit Function
+    colonPos = InStr(keyPos + Len(key) + 2, body, ":")
+    If colonPos = 0 Then Exit Function
+    openPos = InStr(colonPos + 1, body, """")
+    If openPos = 0 Then Exit Function
+    closePos = InStr(openPos + 1, body, """")
+    If closePos = 0 Then Exit Function
+    QCAA_JsonString = Mid$(body, openPos + 1, closePos - openPos - 1)
+End Function
+
+' Returns -1 when a is older than b, 0 when they match, 1 when a is newer.
+Public Function QCAA_CompareVersions(ByVal a As String, ByVal b As String) As Long
+    Dim partsA() As String
+    Dim partsB() As String
+    Dim i As Long
+    Dim lastPart As Long
+    Dim numberA As Long
+    Dim numberB As Long
+
+    partsA = Split(QCAA_CleanVersion(a), ".")
+    partsB = Split(QCAA_CleanVersion(b), ".")
+    lastPart = UBound(partsA)
+    If UBound(partsB) > lastPart Then lastPart = UBound(partsB)
+    For i = 0 To lastPart
+        numberA = 0
+        numberB = 0
+        If i <= UBound(partsA) Then numberA = Val(partsA(i))
+        If i <= UBound(partsB) Then numberB = Val(partsB(i))
+        If numberA < numberB Then
+            QCAA_CompareVersions = -1
+            Exit Function
+        ElseIf numberA > numberB Then
+            QCAA_CompareVersions = 1
+            Exit Function
+        End If
+    Next i
+End Function
+
+' Strips a leading v and any suffix such as "-beta" from a version string.
+Public Function QCAA_CleanVersion(ByVal versionText As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim cleaned As String
+    versionText = Trim$(versionText)
+    If Left$(versionText, 1) = "v" Or Left$(versionText, 1) = "V" Then
+        versionText = Mid$(versionText, 2)
+    End If
+    For i = 1 To Len(versionText)
+        ch = Mid$(versionText, i, 1)
+        If (ch >= "0" And ch <= "9") Or ch = "." Then
+            cleaned = cleaned & ch
+        Else
+            Exit For
+        End If
+    Next i
+    QCAA_CleanVersion = cleaned
+End Function
+
+' Fetches a URL. Prefers the time-limited server object so a dead proxy cannot
+' freeze Word, then falls back to the WinINet object, which honours whatever
+' proxy the school network has configured.
+Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String) As Boolean
+    Dim http As Object
+    Dim attempt As Long
+
+    body = ""
+    For attempt = 1 To 4
+        Set http = Nothing
+        On Error Resume Next
+        Select Case attempt
+            Case 1
+                Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+            Case 2
+                Set http = CreateObject("MSXML2.ServerXMLHTTP.3.0")
+            Case 3
+                Set http = CreateObject("MSXML2.XMLHTTP.6.0")
+            Case 4
+                Set http = CreateObject("MSXML2.XMLHTTP")
+        End Select
+        If Err.Number <> 0 Then Err.Clear
+        If Not http Is Nothing Then
+            If attempt <= 2 Then
+                http.setTimeouts 3000, 3000, 3000, 5000
+                If Err.Number <> 0 Then Err.Clear
+            End If
+            http.Open "GET", url, False
+            If Err.Number = 0 Then
+                http.Send
+                If Err.Number = 0 Then
+                    If http.Status = 200 Then
+                        body = http.responseText
+                        On Error GoTo 0
+                        QCAA_HttpGet = True
+                        Exit Function
+                    End If
+                End If
+            End If
+            Err.Clear
+        End If
+        On Error GoTo 0
+    Next attempt
+End Function
+
+Public Sub QCAA_OpenUrl(ByVal url As String)
+    On Error Resume Next
+    Application.FollowHyperlink Address:=url
+    If Err.Number <> 0 Then
+        Err.Clear
+        Shell "rundll32 url.dll,FileProtocolHandler " & url, vbNormalFocus
+    End If
+    On Error GoTo 0
+End Sub
+
