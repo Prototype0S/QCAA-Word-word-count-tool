@@ -57,7 +57,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "1.2.3"
+Public Const QCAA_TOOL_VERSION As String = "1.2.4"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -925,7 +925,10 @@ Public Sub QCAA_CheckForUpdates()
     End If
 
     QCAA_SetBusy True
-    If Not QCAA_HttpGet(QCAA_VersionFileUrl(), body) Then
+    ' A unique query string each time: raw.githubusercontent serves version.json
+    ' with a five-minute cache, and Windows caches it too, so a plain request can
+    ' keep reporting the previous release long after it was replaced.
+    If Not QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body) Then
         QCAA_SetBusy False
         QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
                  "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
@@ -1065,6 +1068,9 @@ Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String) As Boole
             End If
             http.Open "GET", url, False
             If Err.Number = 0 Then
+                http.setRequestHeader "Cache-Control", "no-cache"
+                http.setRequestHeader "Pragma", "no-cache"
+                Err.Clear
                 http.Send
                 If Err.Number = 0 Then
                     If http.Status = 200 Then

@@ -1,10 +1,7 @@
-# Compile and run the installed add-in's update check in a hidden Word instance.
-# This is the check that catches code which only fails when a procedure is first
-# called (VBA compiles on demand, so an unused branch can hide a compile error).
 $ErrorActionPreference = 'Stop'
+$src = "C:\Users\Edward Carroll\OneDrive\Documents\deepseek-harness\default-workspace\qcqa-word-count\src"
 $installed = Join-Path $env:APPDATA "Microsoft\Word\STARTUP\QCAA Word Count Tool.dotm"
-$log = Join-Path $env:TEMP "qcqa_probe_installed.txt"
-if (-not (Test-Path $installed)) { throw "Not installed: $installed" }
+$log = "C:\Users\Edward Carroll\OneDrive\Documents\deepseek-harness\default-workspace\_qcqa-build\probe_installed.txt"
 if (Test-Path $log) { Remove-Item $log -Force }
 $app = New-Object -ComObject Word.Application
 $app.Visible = $false
@@ -27,7 +24,7 @@ Public Sub QCAA_InstalledProbeRun()
     QCAA_CheckForUpdates
     QCAA_SetBusy False
     QCAA_Silent = False
-    ok = QCAA_HttpGet(QCAA_VersionFileUrl(), body)
+    ok = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
     remote = QCAA_JsonString(body, "version")
     fnum = FreeFile
     Open "LOG_PATH" For Output As #fnum
@@ -37,6 +34,8 @@ Public Sub QCAA_InstalledProbeRun()
     Print #fnum, "fetchOk=" & ok
     Print #fnum, "publishedVersion=" & remote
     Print #fnum, "compare=" & QCAA_CompareVersions(QCAA_TOOL_VERSION, remote)
+    Print #fnum, "bodyBytes=" & Len(body)
+    Print #fnum, "bodyText=" & Replace(body, Chr(10), " | ")
     Close #fnum
     Exit Sub
 failed:
@@ -56,4 +55,4 @@ finally {
     $app.Quit()
 }
 Start-Sleep -Milliseconds 300
-if (Test-Path $log) { Get-Content $log -Encoding Default; Remove-Item $log -Force } else { "LOG MISSING - probe did not run" }
+if (Test-Path $log) { Get-Content $log -Encoding Default } else { "LOG MISSING - probe did not run" }
