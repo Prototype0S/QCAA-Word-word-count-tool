@@ -18,6 +18,20 @@ OPENERS = [
 
 BLOCKS = ["End Sub", "End Function", "End With", "End Select"]
 
+# Members that exist in other Office applications but not in Word VBA. VBA
+# compiles on demand, so a call to one of these stays hidden until the procedure
+# is first reached - which is how "Application.FollowHyperlink" reached a
+# teacher clicking the update button, and how "Screen.MousePointer" reached one
+# clicking the count button.
+FORBIDDEN = [
+    (re.compile(r"\bScreen\."), "Screen is an Excel object; Word uses System.Cursor"),
+    (re.compile(r"Application\.FollowHyperlink\b"), "Word has no Application.FollowHyperlink; use Shell.Application.ShellExecute"),
+    (re.compile(r"\bWorksheetFunction\b"), "Excel-only member"),
+    (re.compile(r"\bActiveWorkbook\b"), "Excel-only member"),
+    (re.compile(r"\bThisWorkbook\b"), "Excel-only member"),
+    (re.compile(r"\bActiveSheet\b"), "Excel-only member"),
+]
+
 
 def strip_strings(line: str) -> str:
     out, in_str = [], False
@@ -42,6 +56,15 @@ def lint(path: str) -> list[str]:
             continue
         if re.search(r"\s_\s+\S", trimmed):
             problems.append(f"{number}: line-continuation '_' is not at end of line")
+    # Members from other Office applications never compile in Word, and VBA
+    # reports them only when the procedure is first run.
+    for number, line in enumerate(raw, 1):
+        code = strip_strings(line)
+        if code.lstrip().startswith("'"):
+            continue
+        for pattern, message in FORBIDDEN:
+            if pattern.search(code):
+                problems.append(f"{number}: {message}")
     # Join continuation lines so a statement is one logical line.
     lines, buf = [], ""
     for line in raw:

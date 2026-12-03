@@ -57,7 +57,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "1.2"
+Public Const QCAA_TOOL_VERSION As String = "1.2.1"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -1086,12 +1086,24 @@ Public Sub QCAA_SetBusy(ByVal busy As Boolean)
     Err.Clear
 End Sub
 
+' Opens a web address in the default browser. Late-bound on purpose: an
+' Application.FollowHyperlink call would only fail when this procedure is first
+' reached, which is exactly when a teacher clicks "Yes, show me the update".
 Public Sub QCAA_OpenUrl(ByVal url As String)
+    Dim shellApp As Object
     On Error Resume Next
-    Application.FollowHyperlink Address:=url
-    If Err.Number <> 0 Then
+    Set shellApp = CreateObject("Shell.Application")
+    If Not shellApp Is Nothing Then
+        shellApp.ShellExecute url, "", "", "open", 2
+    End If
+    If Err.Number <> 0 Or shellApp Is Nothing Then
         Err.Clear
         Shell "rundll32 url.dll,FileProtocolHandler " & url, vbNormalFocus
+    End If
+    If Err.Number <> 0 Then
+        Err.Clear
+        QCAA_Say "The browser could not be started from Word." & vbCrLf & vbCrLf & _
+                 "Open this address in your browser:" & vbCrLf & url, vbInformation, "Check for updates"
     End If
     On Error GoTo 0
 End Sub

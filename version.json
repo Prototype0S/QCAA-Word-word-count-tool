@@ -1,5 +1,5 @@
 {
   "version": "1.2.1",
   "url": "https://github.com/Prototype0S/QCAA-Word-word-count-tool/releases/latest",
-  "notes": "Named code modules, clearer install and troubleshooting notes, and a build-time version check."
+  "notes": "Fixes the Open button in the update message, and adds a release check that catches code which only fails on a platform it should not."
 }
