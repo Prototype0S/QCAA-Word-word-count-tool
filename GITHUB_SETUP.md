@@ -65,15 +65,17 @@ update.
 ## 4. Rebuild and publish
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build_dotm.ps1
-python scripts\package_dotm.py
-Copy-Item "$env:USERPROFILE\Documents\deepseek-harness\default-workspace\_qcqa-build\out\QCAA Word Count Tool.dotm" `
-          "$env:USERPROFILE\Documents\qcaa-word-count\dist\" -Force
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1
 ```
 
-Close Word first: the STARTUP copy cannot be replaced while it is loaded.
-Then copy the new `.dotm` into `%APPDATA%\Microsoft\Word\STARTUP` and rebuild the
-zip from `dist/`.
+That one command runs the version check, builds the template, injects the
+ribbon, copies it into `dist/`, zips the folder and prints the three numbers
+that must agree: the version, the `.dotm` hash and the zip hash. It refuses to
+run while Word is open.
+
+Close Word first, because the STARTUP copy cannot be replaced while it is
+loaded. Then copy the new `.dotm` into `%APPDATA%\Microsoft\Word\STARTUP` and
+build the zip from `dist/`.
 
 `build_dotm.ps1` runs `scripts/check_version.py` before importing anything: it
 fails if `version.json` and `QCAA_TOOL_VERSION` disagree, which is the mistake
@@ -118,3 +120,21 @@ school IP). Edits to `version.json` can take a few minutes to reach the raw CDN.
 The check only runs when the button is pressed. It never runs at Word startup,
 adds nothing to the count popup, and no other behaviour of the word count
 changed.
+
+## Release checklist
+
+Four things have to agree, and each one has been missed at least once:
+
+| Step | Check |
+|---|---|
+| `QCAA_TOOL_VERSION` raised in `src/QCAA_Word_Count.bas` | `release.ps1` refuses to build otherwise |
+| `version` raised to the same number in `version.json` | same check |
+| the zip attached to the release is the one `release.ps1` just made | compare the printed hash after uploading |
+| that same zip installed locally | click **Check for updates** and expect "up to date" |
+
+Safety nets now in place: `scripts/check_version.py` runs before every build, the
+GitHub workflow in `.github/workflows/ci.yml` runs the lint and the version check
+on every push, and the installer keeps the version it replaced as
+`QCAA Word Count Tool.dotm.bak` - run the same `.bat` with `rollback` to put it
+back.
+

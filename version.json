@@ -1,5 +1,5 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "url": "https://github.com/Prototype0S/QCAA-Word-word-count-tool/releases/latest",
-  "notes": "Fixes the Open button in the update message, and adds a release check that catches code which only fails on a platform it should not."
+  "notes": "The verification copies now mark every exclusion: equation variables, calculation variables, ordinal suffixes and footnote exclusions."
 }

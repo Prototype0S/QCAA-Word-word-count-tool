@@ -1,0 +1,28 @@
+name: checks
+
+# Runs on every push: structural lint of the VBA modules and the
+# version.json / QCAA_TOOL_VERSION comparison. Neither needs Word, so this is
+# cheap, and it catches the two mistakes that have shipped before - a module
+# using a member Word does not have, and a release advertising a version that
+# the template does not report.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Lint VBA modules
+        run: python tests/lint_bas.py src/QCAA_Word_Count.bas src/QCAA_Word_Count_Rules.bas
+
+      - name: Check version consistency
+        run: python scripts/check_version.py

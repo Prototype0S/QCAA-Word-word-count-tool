@@ -6,6 +6,7 @@ set "STARTUP=%APPDATA%\Microsoft\Word\STARTUP"
 set "DEST=%STARTUP%\QCAA Word Count Tool.dotm"
 
 if /i "%~1"=="uninstall" goto uninstall
+if /i "%~1"=="rollback" goto rollback
 
 :install
 if not exist "%SRC%" goto nodotm
@@ -17,6 +18,7 @@ if not errorlevel 1 (
     exit /b 1
 )
 if not exist "%STARTUP%" mkdir "%STARTUP%"
+if exist "%DEST%" copy /y "%DEST%" "%DEST%.bak" >nul 2>&1
 copy /y "%SRC%" "%DEST%" >nul
 if errorlevel 1 (
     echo Could not copy the template to:
@@ -29,7 +31,35 @@ powershell -NoProfile -Command "try { Unblock-File -LiteralPath '%DEST%' -ErrorA
 echo Installed to:
 echo   %DEST%
 echo.
+echo The previous version, if any, was kept as:
+echo   %DEST%.bak
+echo Run "%~nx0" rollback to restore it.
+echo.
 echo Start Word. A "QCAA" tab will appear on the ribbon.
+pause
+exit /b 0
+
+:rollback
+if not exist "%DEST%.bak" (
+    echo There is no previous version to restore.
+    pause
+    exit /b 1
+)
+tasklist /fi "imagename eq winword.exe" 2>nul | find /i "winword.exe" >nul
+if not errorlevel 1 (
+    echo Word is running. Close Word completely, then run this file again.
+    pause
+    exit /b 1
+)
+copy /y "%DEST%.bak" "%DEST%" >nul
+if errorlevel 1 (
+    echo Could not restore the previous version.
+    pause
+    exit /b 1
+)
+echo Restored the previous version to:
+echo   %DEST%
+echo Start Word to use it.
 pause
 exit /b 0
 

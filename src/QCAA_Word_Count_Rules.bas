@@ -83,6 +83,8 @@ Public Sub QCAA_BuildExclusions(ByVal doc As Document)
     QCAA_AddNumericExpressionExclusions doc
     Application.StatusBar = "QCAA Word Count Tool: excluding symbols..."
     QCAA_AddSymbolExclusions doc
+    Application.StatusBar = "QCAA Word Count Tool: excluding equation variables..."
+    QCAA_AddEquationVariableExclusions doc
     Application.StatusBar = "QCAA Word Count Tool: sorting exclusion ranges..."
     QCAA_SortRanges
     QCAA_MergeRanges
@@ -388,6 +390,71 @@ Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
     QCAA_NoteWordsCount = QCAA_CountNoteWords(doc)
     QCAA_CountIncludedWords = count + QCAA_TextBoxWordsCount + QCAA_NoteWordsCount
 End Function
+
+Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
+    ' The counter skips calculation variables, equation variables (x², πr²,
+    ' R^2) and ordinal suffixes as it runs, which used to leave them invisible
+    ' in the verification copies: the number dropped but nothing was marked.
+    ' Building them as exclusion ranges instead means the count and the copies
+    ' come from the same list, so anything excluded can be pointed at.
+    Dim mainStory As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim words As Object
+    Dim matches As Object
+    Dim m As Object
+    Dim i As Long
+    Dim letterChars As Long
+    Dim mathyCount As Long
+    Dim tokenStart As Long
+    Dim tokenEnd As Long
+    Dim pairStart As Long
+    Dim equationHeavy As Boolean
+    Dim paraCounter As Long
+
+    Set mainStory = doc.StoryRanges(wdMainTextStory)
+    Set words = QCAA_Regex(QCAA_WordPattern)
+    On Error Resume Next
+    For Each para In mainStory.Paragraphs
+        paraCounter = paraCounter + 1
+        If paraCounter Mod 250 = 0 Then DoEvents
+        Err.Clear
+        paraText = QCAA_CountText(para.Range.text)
+        If Err.Number = 0 And Len(paraText) > 0 Then
+            pairStart = para.Range.Start
+            If words.Test(paraText) Then
+                equationHeavy = False
+                If QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then
+                    letterChars = 0
+                    mathyCount = 0
+                    For i = 1 To Len(paraText)
+                        If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
+                            letterChars = letterChars + 1
+                        ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
+                            mathyCount = mathyCount + 1
+                        End If
+                    Next i
+                    If mathyCount >= letterChars Then equationHeavy = True
+                End If
+                Set matches = words.Execute(paraText)
+                For i = 0 To matches.count - 1
+                    Set m = matches(i)
+                    tokenStart = pairStart + m.FirstIndex
+                    tokenEnd = tokenStart + m.Length
+                    If equationHeavy And QCAA_IsSingleLetterVariable(m.Value) Then
+                        QCAA_AddRange tokenStart, tokenEnd, "Variable in a calculation", "NumberSymbol"
+                    ElseIf QCAA_IsMathVariableToken(paraText, m.FirstIndex + 1, m.Value) Then
+                        QCAA_AddRange tokenStart, tokenEnd, "Equation variable", "NumberSymbol"
+                    ElseIf QCAA_TokenIsOrdinalSuffix(paraText, m.FirstIndex, m.Value) Then
+                        QCAA_AddRange tokenStart, tokenEnd, "Ordinal suffix", "NumberSymbol"
+                    End If
+                Next i
+            End If
+        End If
+        Err.Clear
+    Next para
+    On Error GoTo 0
+End Sub
 
 Public Function QCAA_IsSingleLetterVariable(ByVal tok As String) As Boolean
     If Len(tok) <> 1 Then Exit Function
@@ -2271,6 +2338,80 @@ Public Function QCAA_ClampText(ByVal text As String, ByVal maxLen As Long) As St
     s = Trim$(text)
     If Len(s) > maxLen Then s = Left$(s, maxLen) & "..."
     QCAA_ClampText = s
+End Function
+
+Public Function QCAA_HighlightNoteExclusions(ByVal doc As Document) As Long
+    ' The notes count skips bibliographic notes, and citation or link text
+    ' inside the notes it does count. The verification copies used to leave
+    ' notes untouched, so a footnote worth nothing to the total showed no
+    ' reason. This marks the same material in yellow. Deleting inside notes is
+    ' deliberately not attempted: removing note text can remove the reference
+    ' mark as well.
+    Dim storyTypes As Variant
+    Dim s As Long
+    Dim storyRng As Range
+    Dim textRng As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim cites As Object
+    Dim links As Object
+    Dim c As Object
+    Dim l As Object
+    Dim lead As Long
+    Dim marked As Long
+    Dim snippet As String
+
+    QCAA_InitPattern
+    Set cites = QCAA_RegexCase(QCAA_CitationPatternCombined())
+    Set links = QCAA_Regex("(https?://|www\.)[^\s<>]+")
+    storyTypes = Array(wdFootnotesStory, wdEndnotesStory)
+    On Error Resume Next
+    For s = LBound(storyTypes) To UBound(storyTypes)
+        Set storyRng = Nothing
+        Set storyRng = doc.StoryRanges(storyTypes(s))
+        If Not storyRng Is Nothing Then
+            Set textRng = storyRng
+            Do While Not textRng Is Nothing
+                For Each para In textRng.Paragraphs
+                    Err.Clear
+                    paraText = QCAA_CountText(para.Range.text)
+                    If Err.Number = 0 And Len(paraText) > 0 Then
+                        lead = -1
+                        snippet = Left$(paraText, 12)
+                        If Len(snippet) > 0 Then
+                            lead = InStr(1, para.Range.text, snippet, vbTextCompare) - 1
+                        End If
+                        If para.Range.Font.StrikeThrough = True Or para.Range.Font.Hidden = True Then
+                            para.Range.HighlightColorIndex = wdYellow
+                            marked = marked + 1
+                        ElseIf QCAA_NoteLooksBibliographic(paraText) Then
+                            para.Range.HighlightColorIndex = wdYellow
+                            marked = marked + 1
+                        ElseIf lead >= 0 Then
+                            If cites.Test(paraText) Then
+                                For Each c In cites.Execute(paraText)
+                                    doc.Range(para.Range.Start + lead + c.FirstIndex, _
+                                              para.Range.Start + lead + c.FirstIndex + c.Length).HighlightColorIndex = wdYellow
+                                    marked = marked + 1
+                                Next c
+                            End If
+                            If links.Test(paraText) Then
+                                For Each l In links.Execute(paraText)
+                                    doc.Range(para.Range.Start + lead + l.FirstIndex, _
+                                              para.Range.Start + lead + l.FirstIndex + l.Length).HighlightColorIndex = wdYellow
+                                    marked = marked + 1
+                                Next l
+                            End If
+                        End If
+                    End If
+                    Err.Clear
+                Next para
+                Set textRng = textRng.NextStoryRange
+            Loop
+        End If
+    Next s
+    On Error GoTo 0
+    QCAA_HighlightNoteExclusions = marked
 End Function
 
 Public Function QCAA_CountNoteWords(ByVal doc As Document) As Long

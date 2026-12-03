@@ -76,6 +76,12 @@ Run the same .bat with the argument uninstall, or delete
 "%APPDATA%\Microsoft\Word\STARTUP\QCAA Word Count Tool.dotm".
 Close Word first: the file cannot be deleted while Word is running.
 
+ROLLING BACK
+Each install keeps the version it replaced, as
+"%APPDATA%\Microsoft\Word\STARTUP\QCAA Word Count Tool.dotm.bak".
+Run the same .bat with the argument rollback to put that version back,
+for example if a new version misbehaves.
+
 WHAT IS COUNTED
 - Body text, headings, table and figure text that is not raw data, quotations,
   footnotes and endnotes (unless the note is a bibliographic entry), text boxes

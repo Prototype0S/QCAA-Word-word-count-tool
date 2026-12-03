@@ -57,7 +57,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "1.2.2"
+Public Const QCAA_TOOL_VERSION As String = "1.2.3"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -245,6 +245,7 @@ Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal origi
     Dim copyDoc As Document
     Dim rangeCount As Long
     Dim citationFieldCount As Long
+    Dim noteMarkCount As Long
     On Error GoTo ErrorHandler
     Application.ScreenUpdating = False
     Application.StatusBar = "QCAA Word Count Tool: creating highlighted copy..."
@@ -256,6 +257,7 @@ Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal origi
     QCAA_ApplyExclusionHighlights copyDoc
     citationFieldCount = QCAA_HighlightCitationFieldsDirectly(copyDoc)
     QCAA_HighlightHeadersAndFooters copyDoc
+    noteMarkCount = QCAA_HighlightNoteExclusions(copyDoc)
     QCAA_InsertHighlightLegend copyDoc, rangeCount, citationFieldCount
     copyDoc.Activate
     Application.StatusBar = False
@@ -263,7 +265,8 @@ Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal origi
     QCAA_Say "Highlighted exclusion copy created as a new unsaved document." & vbCrLf & vbCrLf & _
            "Original QCAA-adjusted count: " & originalQcaaCount & vbCrLf & _
            "Merged exclusion ranges highlighted: " & rangeCount & vbCrLf & _
-           "Live citation fields highlighted directly: " & citationFieldCount, _
+           "Live citation fields highlighted directly: " & citationFieldCount & vbCrLf & _
+           "Footnote and endnote exclusions highlighted: " & noteMarkCount, _
            vbInformation, "QCAA Word Count Tool"
     Exit Sub
 ErrorHandler:
@@ -322,8 +325,9 @@ Public Sub QCAA_InsertHighlightLegend(ByVal doc As Document, ByVal rangeCount As
     Dim intro As String
     intro = "Highlighted exclusion copy" & vbCrLf & _
             "Yellow = citations, equations, captions, contents, abstract, references, bibliography or appendices" & vbCrLf & _
-            "Turquoise = excluded numbers, mathematical operators, Greek-letter symbols or symbol characters" & vbCrLf & _
+            "Turquoise = excluded numbers and symbols, including equation variables (x2, pr2, R^2) and ordinal suffixes" & vbCrLf & _
             "Pink = excluded headers and footers" & vbCrLf & _
+            "Footnotes and endnotes: bibliographic notes, citations and links are highlighted in yellow" & vbCrLf & _
             "Live Word citation fields are highlighted directly to avoid shifted highlighting." & vbCrLf & _
             "Inline number/symbol detection skips paragraphs containing live Word fields to avoid random highlights." & vbCrLf & _
             "Merged exclusion ranges highlighted: " & rangeCount & vbCrLf & _
@@ -601,6 +605,7 @@ Public Sub QCAA_AppendHighlightedSection(ByVal outputDoc As Document, ByVal orig
     QCAA_ApplyExclusionHighlights tempDoc
     citationFieldCount = QCAA_HighlightCitationFieldsDirectly(tempDoc)
     QCAA_HighlightHeadersAndFooters tempDoc
+    QCAA_HighlightNoteExclusions tempDoc
     QCAA_InsertHighlightLegend tempDoc, QCAARangeCount, citationFieldCount
     outputDoc.Activate
     Set dest = outputDoc.Range(outputDoc.Content.End - 1, outputDoc.Content.End - 1)
