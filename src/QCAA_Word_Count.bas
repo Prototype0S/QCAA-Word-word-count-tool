@@ -909,6 +909,13 @@ Public Function QCAA_ReleasesPageUrl() As String
         QCAA_UPDATE_REPO & "/releases/latest"
 End Function
 
+Public Function QCAA_VersionJsonApiUrl() As String
+    ' The raw file is served with a five-minute cache; the contents API answers
+    ' within about a minute, so a freshly published version is seen sooner.
+    QCAA_VersionJsonApiUrl = "https://api.github.com/repos/" & QCAA_UPDATE_OWNER & "/" & _
+        QCAA_UPDATE_REPO & "/contents/version.json?ref=" & QCAA_UPDATE_BRANCH
+End Function
+
 Public Sub QCAA_CheckForUpdates()
     Dim body As String
     Dim remoteVersion As String
@@ -925,10 +932,15 @@ Public Sub QCAA_CheckForUpdates()
     End If
 
     QCAA_SetBusy True
-    ' A unique query string each time: raw.githubusercontent serves version.json
-    ' with a five-minute cache, and Windows caches it too, so a plain request can
-    ' keep reporting the previous release long after it was replaced.
-    If Not QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body) Then
+    ' Ask the contents API first: it is fresh within a minute, whereas the raw
+    ' file is cached for five, and Windows caches it as well. The raw file is
+    ' kept as a fallback for when the API refuses (rate limit, offline).
+    Dim reached As Boolean
+    reached = QCAA_HttpGet(QCAA_VersionJsonApiUrl(), body, "application/vnd.github.raw")
+    If Not reached Then
+        reached = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
+    End If
+    If Not reached Then
         QCAA_SetBusy False
         QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
                  "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
@@ -1042,7 +1054,8 @@ End Function
 ' Fetches a URL. Prefers the time-limited server object so a dead proxy cannot
 ' freeze Word, then falls back to the WinINet object, which honours whatever
 ' proxy the school network has configured.
-Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String) As Boolean
+Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String, _
+                             Optional ByVal acceptTypes As String = "") As Boolean
     Dim http As Object
     Dim attempt As Long
 
@@ -1070,6 +1083,8 @@ Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String) As Boole
             If Err.Number = 0 Then
                 http.setRequestHeader "Cache-Control", "no-cache"
                 http.setRequestHeader "Pragma", "no-cache"
+                If Len(acceptTypes) > 0 Then http.setRequestHeader "Accept", acceptTypes
+                If Len(acceptTypes) > 0 Then http.setRequestHeader "User-Agent", "QCAA-Word-Count-Tool"
                 Err.Clear
                 http.Send
                 If Err.Number = 0 Then

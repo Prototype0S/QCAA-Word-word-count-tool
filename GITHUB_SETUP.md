@@ -112,10 +112,13 @@ pushed into 300 machines at once.
 
 Network details: prefers `MSXML2.ServerXMLHTTP` with 3 s connect and 5 s receive
 timeouts so a dead school proxy cannot freeze Word, then falls back to
-`MSXML2.XMLHTTP`, which honours the system/WinINet proxy. The version file is
-read from `raw.githubusercontent.com`, which is CDN-served and not subject to the
-GitHub API's 60 requests/hour limit (important when a whole staffroom shares one
-school IP). Edits to `version.json` can take a few minutes to reach the raw CDN.
+`MSXML2.XMLHTTP`, which honours the system/WinINet proxy. The version number is
+read from the GitHub contents API (`api.github.com/.../contents/version.json`),
+which is fresh within about a minute; if that is refused (rate limit or offline)
+it falls back to `raw.githubusercontent.com`, which is CDN-served and not subject
+to the API's 60 requests/hour limit but is cached for five minutes. That five
+minute cache is why a `version.json` edit can appear not to take effect straight
+away - wait, or check the API URL in a browser.
 
 The check only runs when the button is pressed. It never runs at Word startup,
 adds nothing to the count popup, and no other behaviour of the word count

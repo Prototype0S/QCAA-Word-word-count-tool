@@ -24,7 +24,8 @@ Public Sub QCAA_InstalledProbeRun()
     QCAA_CheckForUpdates
     QCAA_SetBusy False
     QCAA_Silent = False
-    ok = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
+    ok = QCAA_HttpGet(QCAA_VersionJsonApiUrl(), body, "application/vnd.github.raw")
+    If Not ok Then ok = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
     remote = QCAA_JsonString(body, "version")
     fnum = FreeFile
     Open "LOG_PATH" For Output As #fnum
