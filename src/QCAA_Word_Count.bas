@@ -1,3 +1,4 @@
+Attribute VB_Name = "QCAA_Word_Count"
 Option Explicit
 ' ============================================================
 ' QCAA Word Count Tool - add-in entry points and output copies
@@ -56,7 +57,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "1.1"
+Public Const QCAA_TOOL_VERSION As String = "1.2"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"

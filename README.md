@@ -6,6 +6,9 @@ verification copies showing exactly what was excluded and why.
 
 Made by **Edward Carroll and DeepSeek AI**
 
+Windows only - Word for Mac and Word Online are not supported (no `.bat`
+installer, and the update check uses Windows networking components).
+
 ## For teachers: install
 
 1. Download `QCAA Word Count Tool.zip` from

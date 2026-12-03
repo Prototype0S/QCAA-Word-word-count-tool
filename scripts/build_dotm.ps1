@@ -2,6 +2,11 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $root = Join-Path $repo "dist"
 $src = Join-Path $repo "src"
+$check = Join-Path $PSScriptRoot "check_version.py"
+if (Test-Path $check) {
+    python $check
+    if ($LASTEXITCODE -ne 0) { throw "version.json and QCAA_TOOL_VERSION disagree; fix both before building." }
+}
 $dotm = Join-Path $root "QCAA Word Count Tool.dotm"
 New-Item -ItemType Directory -Force $root | Out-Null
 if (Test-Path $dotm) { Remove-Item $dotm -Force }

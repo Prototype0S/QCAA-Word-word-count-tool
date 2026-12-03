@@ -75,6 +75,10 @@ Close Word first: the STARTUP copy cannot be replaced while it is loaded.
 Then copy the new `.dotm` into `%APPDATA%\Microsoft\Word\STARTUP` and rebuild the
 zip from `dist/`.
 
+`build_dotm.ps1` runs `scripts/check_version.py` before importing anything: it
+fails if `version.json` and `QCAA_TOOL_VERSION` disagree, which is the mistake
+that makes teachers either update forever or never be told at all.
+
 ## 5. Create the release
 
 - Releases > Draft a new release.

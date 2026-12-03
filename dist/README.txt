@@ -1,6 +1,8 @@
 QCAA Word Count Tool - installation and use
 ============================================
 Made by Edward Carroll and DeepSeek AI
+Windows only: Word for Mac and Word Online cannot run the installer, the
+add-in, or the update check.
 
 WHAT IT DOES
 Runs a QCAA-style adjusted word count on the open document and shows:
@@ -46,6 +48,7 @@ CHECKING FOR UPDATES
 1. Click QCAA > Check for updates, beside the word count button.
 2. It compares this copy with the latest published version.
 3. If a newer version exists, the message offers to open the download page.
+   It may also list what changed in that version.
    Save your work, close Word, download the new zip, and run the installer
    again - it replaces the old copy.
 Nothing is downloaded or installed automatically: the button only compares
@@ -55,8 +58,10 @@ download page manually; the word count itself never needs the internet.
 
 TROUBLESHOOTING
 - No QCAA tab: File > Options > Add-ins. "QCAA Word Count Tool" must be under
-  Active Application Add-ins and ticked. If it is under Disabled Items,
-  re-enable it and restart Word.
+  Active Application Add-ins and ticked. If it is not listed there, set the
+  Manage dropdown at the bottom of that window to "Disabled Items", select
+  "QCAA Word Count Tool" and click Enable, then restart Word. A build that
+  misbehaves once can be disabled this way by Word without any message.
 - Tab appears but the button does nothing: Word is blocking macros from the
   add-in. File > Options > Trust Center > Trust Center Settings > Macro
   Settings, then either allow macros or add

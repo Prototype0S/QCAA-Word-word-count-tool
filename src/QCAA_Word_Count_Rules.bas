@@ -1,3 +1,4 @@
+Attribute VB_Name = "QCAA_Word_Count_Rules"
 Option Explicit
 Public QCAA_WordPattern As String
 ' ============================================================
