@@ -57,8 +57,8 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
 Public Const QCAA_TOOL_VERSION As String = "1.0.0"
-Public Const QCAA_UPDATE_OWNER As String = "REPLACE_OWNER"
-Public Const QCAA_UPDATE_REPO As String = "REPLACE_REPO"
+Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
+Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
 
 Public Const QCAA_LOG_BOOKMARK As String = "QCAA_Log_Start"
@@ -918,16 +918,16 @@ Public Sub QCAA_CheckForUpdates()
         Exit Sub
     End If
 
-    Screen.MousePointer = vbHourglass
+    QCAA_SetBusy True
     If Not QCAA_HttpGet(QCAA_VersionFileUrl(), body) Then
-        Screen.MousePointer = vbDefault
+        QCAA_SetBusy False
         QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
                  "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
                  QCAA_ReleasesPageUrl() & vbCrLf & vbCrLf & _
                  "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
         Exit Sub
     End If
-    Screen.MousePointer = vbDefault
+    QCAA_SetBusy False
 
     remoteVersion = QCAA_JsonString(body, "version")
     If remoteVersion = "" Then
@@ -1074,6 +1074,16 @@ Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String) As Boole
         On Error GoTo 0
     Next attempt
 End Function
+
+Public Sub QCAA_SetBusy(ByVal busy As Boolean)
+    On Error Resume Next
+    If busy Then
+        System.Cursor = wdCursorWait
+    Else
+        System.Cursor = wdCursorNormal
+    End If
+    Err.Clear
+End Sub
 
 Public Sub QCAA_OpenUrl(ByVal url As String)
     On Error Resume Next
