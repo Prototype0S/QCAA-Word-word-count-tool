@@ -1,5 +1,5 @@
 {
-  "version": "1.2.4",
+  "version": "1.2.5",
   "url": "https://github.com/Prototype0S/QCAA-Word-word-count-tool/releases/latest",
   "notes": "The update check now ignores cached copies, so a new release shows up as soon as it is published."
 }
