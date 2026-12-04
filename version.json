@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "url": "https://github.com/Prototype0S/QCAA-Word-word-count-tool/releases/latest",
-  "notes": "Equation variables and calculation notation are now excluded from the count, and bibliographic notes are highlighted in the verification copies. The update check reads the published version from GitHub's API, so a new release is seen within a minute instead of five."
+  "notes": "Equation variables and calculation notation are now excluded from the count, and bibliographic notes are highlighted in the verification copies. The update check now reads the latest published release, so a new version is seen as soon as it is published."
 }

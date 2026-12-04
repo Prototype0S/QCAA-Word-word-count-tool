@@ -43,10 +43,12 @@ that file is the reference for every rule change.
 `version.json` on the `main` branch and offers the download page if a newer
 version exists. Nothing is installed automatically.
 
-The check reads the file through GitHub's contents API, which is fresh within
-about a minute, rather than `raw.githubusercontent.com`, which caches for five.
-`version.json` is deliberately read from the branch and not from the release,
-so **pushing that file is what tells every installed copy an update exists**.
+The check asks GitHub for the **latest published release** and reads its tag.
+The number and the download are therefore created by the same action and cannot
+disagree: a teacher can never be told about a version that is not yet
+downloadable. Tags must be plain versions (`v1.3.0`); an older-style tag such as
+`Mythos6.7` does not read as a number, and the check then falls back to
+`version.json`, which is kept only for that reason.
 
 ## Releasing a new version
 
@@ -69,28 +71,30 @@ Close Word first — every step needs the template unloaded.
    It refuses to run unless `src` and `version.json` are committed, then opens
    the built template in Word and verifies it reports the number in
    `version.json`, then verifies the zip contains that same template.
-3. Create the release on GitHub for that version, attach
-   `_build\release\QCAA Word Count Tool.zip`, and publish it. Do not push a
-   `version.json` bump that teachers would act on yet.
-4. Check what is actually published:
+3. Commit `dist\` and `release-manifest.json`. The manifest records the hash of
+   the template that step 2 opened and verified; the release workflow refuses to
+   publish a `dist\` that does not match it, which is what stops an old build
+   being shipped under a new number.
+4. Tag and push:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\verify_published.ps1
+   git tag v1.3.1
+   git push origin main --tags
    ```
 
-   It downloads the asset from the latest release, opens the template inside
-   it, and fails unless that template reports the number in `version.json`. It
-   also reports what `version.json` on `main` currently says, so you can see
-   whether teachers have been told yet. A draft release is invisible to
-   `releases/latest`, so it will fail — publish it properly.
-5. Only when step 4 passes: commit `dist\`, push. Install the published zip
-   yourself and confirm **Check for updates** says up to date.
+   The tag starts [.github/workflows/release.yml](.github/workflows/release.yml),
+   which zips `dist\`, refuses unless the tag, the compiled number,
+   `version.json` and the manifest all agree, and publishes the release with the
+   zip attached. That publish is what tells every installed copy an update
+   exists - there is nothing else to push afterwards.
+5. Optional but useful: `scripts\verify_published.ps1` downloads the asset of
+   the latest release and opens the template inside it, printing the version it
+   reports. Run it if you want to see the teacher's side confirmed.
 
 A rebuild is not byte-identical to the previous build, even from unchanged
-sources — Word stamps the file. So the zip you publish must be the one step 2
-produced; rebuilding and uploading the second result can report the same
-version with different contents. `verify_published.ps1` warns when the
-published template differs from `dist\`.
+sources — Word stamps the file. So the template you commit must be the one step
+2 produced; rebuilding and committing the second result can report the same
+version with different contents, and the manifest check will reject it.
 
 See also [GITHUB_SETUP.md](GITHUB_SETUP.md).
 
@@ -102,7 +106,7 @@ See also [GITHUB_SETUP.md](GITHUB_SETUP.md).
 | `src/` | The two VBA modules that make up the add-in |
 | `scripts/` | Build (`build_dotm.ps1`, `package_dotm.py`), release (`release.ps1`), publish check (`verify_published.ps1`) |
 | `tests/` | Regression cases, edge-case documents, probes, lint |
-| `version.json` | Version number and download URL read by the update check |
+| `version.json` | Fallback version number for the update check, used only when the latest release tag is not a plain number |
 
 ## Building from source
 

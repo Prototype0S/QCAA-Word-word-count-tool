@@ -57,7 +57,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "1.3.0"
+Public Const QCAA_TOOL_VERSION As String = "1.3.1"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -916,11 +916,18 @@ Public Function QCAA_VersionJsonApiUrl() As String
         QCAA_UPDATE_REPO & "/contents/version.json?ref=" & QCAA_UPDATE_BRANCH
 End Function
 
+Public Function QCAA_LatestReleaseApiUrl() As String
+    ' The latest published release is the trigger, not a separate file. One
+    ' release carries both the number and the download, so they cannot drift
+    ' apart the way a hand-edited version.json once did.
+    QCAA_LatestReleaseApiUrl = "https://api.github.com/repos/" & QCAA_UPDATE_OWNER & "/" & _
+        QCAA_UPDATE_REPO & "/releases/latest"
+End Function
+
 Public Sub QCAA_CheckForUpdates()
     Dim body As String
     Dim remoteVersion As String
     Dim downloadUrl As String
-    Dim notes As String
     Dim question As String
     Dim comparison As Long
 
@@ -932,25 +939,31 @@ Public Sub QCAA_CheckForUpdates()
     End If
 
     QCAA_SetBusy True
-    ' Ask the contents API first: it is fresh within a minute, whereas the raw
-    ' file is cached for five, and Windows caches it as well. The raw file is
-    ' kept as a fallback for when the API refuses (rate limit, offline).
+    ' Ask the latest release first. Its tag is the version and its asset is the
+    ' download, created in the same action, so they always agree.
     Dim reached As Boolean
-    reached = QCAA_HttpGet(QCAA_VersionJsonApiUrl(), body, "application/vnd.github.raw")
-    If Not reached Then
-        reached = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
-    End If
-    If Not reached Then
-        QCAA_SetBusy False
-        QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
-                 "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
-                 QCAA_ReleasesPageUrl() & vbCrLf & vbCrLf & _
-                 "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
-        Exit Sub
+    reached = QCAA_HttpGet(QCAA_LatestReleaseApiUrl(), body, "application/vnd.github+json")
+    If reached Then remoteVersion = QCAA_CleanVersion(QCAA_JsonString(body, "tag_name"))
+    ' version.json is the fallback only: a tag that is not a plain number reads
+    ' as empty above (older releases were named things like "Mythos6.7"), and a
+    ' refused or rate-limited API still needs a way in.
+    If remoteVersion = "" Then
+        reached = QCAA_HttpGet(QCAA_VersionJsonApiUrl(), body, "application/vnd.github.raw")
+        If Not reached Then
+            reached = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
+        End If
+        If Not reached Then
+            QCAA_SetBusy False
+            QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
+                     "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
+                     QCAA_ReleasesPageUrl() & vbCrLf & vbCrLf & _
+                     "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
+            Exit Sub
+        End If
+        remoteVersion = QCAA_CleanVersion(QCAA_JsonString(body, "version"))
     End If
     QCAA_SetBusy False
 
-    remoteVersion = QCAA_JsonString(body, "version")
     If remoteVersion = "" Then
         QCAA_Say "The update server answered, but the published version number could not be read " & _
                  "from it." & vbCrLf & vbCrLf & _
@@ -959,16 +972,15 @@ Public Sub QCAA_CheckForUpdates()
         Exit Sub
     End If
 
-    downloadUrl = QCAA_JsonString(body, "url")
-    If downloadUrl = "" Then downloadUrl = QCAA_ReleasesPageUrl()
-    notes = QCAA_JsonString(body, "notes")
+    ' Always the releases page: it is the one address that is right whatever the
+    ' release is called.
+    downloadUrl = QCAA_ReleasesPageUrl()
 
     comparison = QCAA_CompareVersions(QCAA_TOOL_VERSION, remoteVersion)
     If comparison < 0 Then
         question = "A newer version of the QCAA Word Count Tool is available." & vbCrLf & vbCrLf & _
                    "Installed:  " & QCAA_TOOL_VERSION & vbCrLf & _
                    "Latest:     " & remoteVersion & vbCrLf & vbCrLf
-        If notes <> "" Then question = question & notes & vbCrLf & vbCrLf
         question = question & "Open the download page now?" & vbCrLf & vbCrLf & _
                    "Save your work and close Word before running the installer."
         If QCAA_Silent Then Exit Sub

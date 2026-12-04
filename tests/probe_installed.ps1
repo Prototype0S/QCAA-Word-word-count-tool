@@ -30,6 +30,9 @@ Public Sub QCAA_InstalledProbeRun()
     Dim remote As String
     Dim ok As Boolean
     Dim fnum As Integer
+    Dim tagBody As String
+    Dim tagOk As Boolean
+    Dim tagName As String
     On Error GoTo failed
     QCAA_Silent = True
     QCAA_SetBusy True
@@ -39,6 +42,8 @@ Public Sub QCAA_InstalledProbeRun()
     ok = QCAA_HttpGet(QCAA_VersionJsonApiUrl(), body, "application/vnd.github.raw")
     If Not ok Then ok = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
     remote = QCAA_JsonString(body, "version")
+    tagOk = QCAA_HttpGet(QCAA_LatestReleaseApiUrl(), tagBody, "application/vnd.github+json")
+    tagName = QCAA_JsonString(tagBody, "tag_name")
     fnum = FreeFile
     Open "LOG_PATH" For Output As #fnum
     Print #fnum, "status=installed template ran without error"
@@ -47,6 +52,9 @@ Public Sub QCAA_InstalledProbeRun()
     Print #fnum, "fetchOk=" & ok
     Print #fnum, "publishedVersion=" & remote
     Print #fnum, "compare=" & QCAA_CompareVersions(QCAA_TOOL_VERSION, remote)
+    Print #fnum, "latestReleaseOk=" & tagOk
+    Print #fnum, "latestReleaseTag=" & tagName
+    Print #fnum, "releaseCompare=" & QCAA_CompareVersions(QCAA_TOOL_VERSION, QCAA_CleanVersion(tagName))
     Print #fnum, "bodyBytes=" & Len(body)
     Print #fnum, "bodyText=" & Replace(body, Chr(10), " | ")
     Close #fnum

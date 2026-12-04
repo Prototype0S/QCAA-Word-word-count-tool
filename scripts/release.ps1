@@ -99,6 +99,21 @@ if ($hashInside -ne $hashBuilt) {
 }
 Write-Host "  zip contains the build just made ($($hashBuilt.Substring(0,16)))"
 
+# Record the template hash that was actually opened and verified. The release
+# workflow cannot run Word, so it checks this file instead: if dist\ was not
+# committed after being verified, the hash here will not match the committed
+# template and no release is published.
+Write-Host '== record release-manifest.json =='
+$manifestPath = Join-Path $repo 'release-manifest.json'
+$record = [ordered]@{
+    version     = $manifest.version
+    dotm_sha256 = $hashBuilt
+    dotm_bytes  = (Get-Item $dotm).Length
+    built       = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
+}
+($record | ConvertTo-Json) | Set-Content $manifestPath -Encoding utf8
+Write-Host "  $manifestPath"
+
 Write-Host ''
 Write-Host '== ready to release ==' -ForegroundColor Green
 Write-Host ("  version.json      " + $manifest.version)

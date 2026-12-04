@@ -97,13 +97,17 @@ that makes teachers either update forever or never be told at all.
 4. Commit both, with Word closed.
 5. `powershell -ExecutionPolicy Bypass -File scripts\release.ps1` - builds,
    refuses if either number is uncommitted or the built template reports the
-   wrong version, and verifies the template inside the zip.
-6. Publish a release, attaching `_build\release\QCAA Word Count Tool.zip`.
-7. `powershell -ExecutionPolicy Bypass -File scripts\verify_published.ps1` -
-   downloads the published asset, opens the template in it and fails unless it
-   reports the number in `version.json`.
-8. Only then commit `dist\` and push. Pushing `version.json` is what tells
-   installed copies that an update exists, so this has to come last.
+   wrong version, verifies the template inside the zip, and writes
+   `release-manifest.json`.
+6. Commit `dist\` and `release-manifest.json`.
+7. `git tag v1.3.1` then `git push origin main --tags`. The tag starts
+   `.github/workflows/release.yml`, which packages `dist\`, checks the tag
+   against the compiled number, `version.json` and the manifest, and publishes
+   the release with the zip attached.
+
+Publishing the release is the trigger. The template reads the tag of the latest
+published release, so the number and the download appear together and cannot
+disagree; there is no separate file to push afterwards.
 
 Teachers click **Check for updates**; if the published number is higher they are
 offered the download page. Nothing installs itself, so a bad release cannot be
@@ -122,12 +126,12 @@ pushed into 300 machines at once.
 Network details: prefers `MSXML2.ServerXMLHTTP` with 3 s connect and 5 s receive
 timeouts so a dead school proxy cannot freeze Word, then falls back to
 `MSXML2.XMLHTTP`, which honours the system/WinINet proxy. The version number is
-read from the GitHub contents API (`api.github.com/.../contents/version.json`),
-which is fresh within about a minute; if that is refused (rate limit or offline)
-it falls back to `raw.githubusercontent.com`, which is CDN-served and not subject
-to the API's 60 requests/hour limit but is cached for five minutes. That five
-minute cache is why a `version.json` edit can appear not to take effect straight
-away - wait, or check the API URL in a browser.
+the tag of the latest published release
+(`api.github.com/.../releases/latest`), which changes the moment a release is
+published; if that is refused (rate limit or offline) it falls back to
+`version.json` through the contents API and then `raw.githubusercontent.com`.
+The tag is what matters: `version.json` only serves releases whose tag is not a
+plain number.
 
 The check only runs when the button is pressed. It never runs at Word startup,
 adds nothing to the count popup, and no other behaviour of the word count
@@ -141,8 +145,8 @@ Four things have to agree, and each one has been missed at least once:
 |---|---|
 | `QCAA_TOOL_VERSION` raised in `src/QCAA_Word_Count.bas` | `release.ps1` refuses to build otherwise |
 | `version` raised to the same number in `version.json` | same check |
-| the built template reports the raised number | `release.ps1` opens it and compares |
-| the zip attached to the release contains that template | `verify_published.ps1` downloads the asset and reads the template inside it |
+| the tag matches that number | `release.yml` refuses otherwise |
+| `dist\` is the template `release.ps1` verified | `release-manifest.json` records its hash; `release.yml` compares |
 
 Safety nets now in place: `scripts/check_version.py` runs before every build,
 `release.ps1` refuses to build from uncommitted sources and verifies both the

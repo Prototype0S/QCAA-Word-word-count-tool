@@ -1,0 +1,91 @@
+name: release
+
+# Publishing the release IS the update trigger. The template asks GitHub for
+# the latest release and reads its tag, so the version number and the download
+# appear in the same action and cannot disagree - the old arrangement published
+# the number first (a version.json push) and the file later, which is how a
+# release named 1.2.5 came to contain the 1.2.4 build.
+#
+# The template cannot be built here: making a .dotm needs Word. This workflow
+# ships the committed dist\ output, and refuses unless that output matches
+# release-manifest.json, which only scripts\release.ps1 writes - and only after
+# it has opened the template and confirmed the version it reports.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Tag matches the version compiled into the template
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}' -replace '^v', ''
+          $found = Select-String -Path src/QCAA_Word_Count.bas -Pattern 'Public Const QCAA_TOOL_VERSION As String = "([^"]*)"'
+          if (-not $found) { throw 'QCAA_TOOL_VERSION not found in the module.' }
+          $version = $found.Matches[0].Groups[1].Value
+          Write-Host "tag $tag / template $version"
+          if ($tag -ne $version) {
+              throw "Tag $tag does not match the version compiled into the template ($version)."
+          }
+
+      - name: version.json agrees
+        run: python scripts/check_version.py
+
+      - name: Committed template is the one that was verified
+        shell: pwsh
+        run: |
+          if (-not (Test-Path release-manifest.json)) {
+              throw 'release-manifest.json is missing. Run scripts\release.ps1.'
+          }
+          $manifest = Get-Content release-manifest.json -Raw | ConvertFrom-Json
+          $tagVersion = '${{ github.ref_name }}' -replace '^v', ''
+          if ($manifest.version -ne $tagVersion) {
+              throw "release-manifest.json is for $($manifest.version), not $tagVersion."
+          }
+          $dotm = 'dist/QCAA Word Count Tool.dotm'
+          $hash = (Get-FileHash $dotm -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $manifest.dotm_sha256) {
+              throw "dist/ holds $hash but release-manifest.json records $($manifest.dotm_sha256). Commit the template scripts\release.ps1 verified."
+          }
+          Write-Host "dist template matches the verified build ($hash)"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $zip = '_build/release/QCAA Word Count Tool.zip'
+          New-Item -ItemType Directory -Force (Split-Path -Parent $zip) | Out-Null
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path 'dist/*' -DestinationPath $zip -CompressionLevel Optimal
+
+          $tmp = Join-Path $env:RUNNER_TEMP 'unzip'
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          foreach ($required in @('QCAA Word Count Tool.dotm', 'Install QCAA Word Count Tool.bat', 'README.txt')) {
+              if (-not (Test-Path (Join-Path $tmp $required))) { throw "The zip is missing $required." }
+          }
+          $inside = (Get-FileHash (Join-Path $tmp 'QCAA Word Count Tool.dotm') -Algorithm SHA256).Hash.ToLower()
+          $manifest = Get-Content release-manifest.json -Raw | ConvertFrom-Json
+          if ($inside -ne $manifest.dotm_sha256) {
+              throw "The zip contains $inside, not the verified build."
+          }
+          Write-Host "zip $((Get-Item $zip).Length) bytes, verified template $inside"
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          gh release create $tag '_build/release/QCAA Word Count Tool.zip' --title $tag --generate-notes
+          Write-Host "published $tag"
