@@ -1,12 +1,23 @@
 param([string]$Path = (Join-Path $env:APPDATA "Microsoft\Word\STARTUP\QCAA Word Count Tool.dotm"))
+# Opens the named template in Word and reports what it says about itself.
+# Used by scripts\release.ps1 and scripts\verify_published.ps1.
 $ErrorActionPreference = 'Stop'
-$src = "C:\Users\Edward Carroll\OneDrive\Documents\deepseek-harness\default-workspace\qcqa-word-count\src"
 $installed = $Path
-$log = "C:\Users\Edward Carroll\OneDrive\Documents\deepseek-harness\default-workspace\_qcqa-build\probe_installed.txt"
+$repo = Split-Path -Parent $PSScriptRoot
+$logDir = Join-Path $repo '_build'
+$log = Join-Path $logDir 'probe_installed.txt'
+New-Item -ItemType Directory -Force $logDir | Out-Null
 if (Test-Path $log) { Remove-Item $log -Force }
+if (-not (Test-Path $installed)) { throw "No template at: $installed" }
+# Refuse rather than quit: this probe owns its Word instance, but a session the
+# user already had open may hold unsaved work and must not be closed from here.
+if (Get-Process WINWORD -ErrorAction SilentlyContinue) {
+    throw 'Word is running. Close it first: this probe opens and closes its own copy.'
+}
 $app = New-Object -ComObject Word.Application
 $app.Visible = $false
 $app.DisplayAlerts = 0
+$doc = $null
 $doc = $app.Documents.Open($installed, $false, $true, $false)
 try {
     $names = @()
@@ -53,7 +64,7 @@ End Sub
     $app.Run("QCAA_InstalledProbeRun") | Out-Null
 }
 finally {
-    $doc.Close(0)
+    if ($null -ne $doc) { $doc.Close(0) }
     $app.Quit()
 }
 Start-Sleep -Milliseconds 300

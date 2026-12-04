@@ -94,7 +94,16 @@ that makes teachers either update forever or never be told at all.
 1. Edit the code.
 2. Raise `QCAA_TOOL_VERSION` in `src/QCAA_Word_Count.bas`.
 3. Raise `version` in `version.json` to the same string.
-4. Rebuild, copy to the zip, commit both, publish a new release.
+4. Commit both, with Word closed.
+5. `powershell -ExecutionPolicy Bypass -File scripts\release.ps1` - builds,
+   refuses if either number is uncommitted or the built template reports the
+   wrong version, and verifies the template inside the zip.
+6. Publish a release, attaching `_build\release\QCAA Word Count Tool.zip`.
+7. `powershell -ExecutionPolicy Bypass -File scripts\verify_published.ps1` -
+   downloads the published asset, opens the template in it and fails unless it
+   reports the number in `version.json`.
+8. Only then commit `dist\` and push. Pushing `version.json` is what tells
+   installed copies that an update exists, so this has to come last.
 
 Teachers click **Check for updates**; if the published number is higher they are
 offered the download page. Nothing installs itself, so a bad release cannot be
@@ -132,12 +141,15 @@ Four things have to agree, and each one has been missed at least once:
 |---|---|
 | `QCAA_TOOL_VERSION` raised in `src/QCAA_Word_Count.bas` | `release.ps1` refuses to build otherwise |
 | `version` raised to the same number in `version.json` | same check |
-| the zip attached to the release is the one `release.ps1` just made | compare the printed hash after uploading |
-| that same zip installed locally | click **Check for updates** and expect "up to date" |
+| the built template reports the raised number | `release.ps1` opens it and compares |
+| the zip attached to the release contains that template | `verify_published.ps1` downloads the asset and reads the template inside it |
 
-Safety nets now in place: `scripts/check_version.py` runs before every build, the
-GitHub workflow in `.github/workflows/ci.yml` runs the lint and the version check
-on every push, and the installer keeps the version it replaced as
+Safety nets now in place: `scripts/check_version.py` runs before every build,
+`release.ps1` refuses to build from uncommitted sources and verifies both the
+template it built and the template inside the zip, `verify_published.ps1` reads
+the version out of the published release asset, the GitHub workflow in
+`.github/workflows/ci.yml` runs the lint and the version check on every push,
+and the installer keeps the version it replaced as
 `QCAA Word Count Tool.dotm.bak` - run the same `.bat` with `rollback` to put it
 back.
 

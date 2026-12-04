@@ -21,6 +21,17 @@ if (Get-Process WINWORD -ErrorAction SilentlyContinue) {
     throw 'Close Word first: the template cannot be replaced while it is loaded.'
 }
 
+# The released build must be reproducible from the repository. If src or
+# version.json have uncommitted changes, the zip will not match what anyone
+# clones, and the mismatch only shows up as a confusing failure a week later.
+Write-Host '== git state =='
+$dirty = & git -C $repo status --porcelain -- src version.json
+if ($LASTEXITCODE -ne 0) { throw "git could not read $repo." }
+if ($dirty) {
+    throw ("Commit these first, so the published build matches the repository:`n  " + ($dirty -join "`n  "))
+}
+Write-Host '  src and version.json are committed'
+
 Write-Host '== version check =='
 & python (Join-Path $PSScriptRoot 'check_version.py')
 if ($LASTEXITCODE -ne 0) { throw 'version.json and QCAA_TOOL_VERSION disagree.' }
@@ -54,6 +65,40 @@ New-Item -ItemType Directory -Force $outDir | Out-Null
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -CompressionLevel Optimal
 
+# Check the zip itself, not just the file that went into it: the template
+# inside the archive is what a teacher installs.
+Write-Host '== verify the zip =='
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$expected = @('QCAA Word Count Tool.dotm', 'Install QCAA Word Count Tool.bat', 'README.txt')
+$hashBuilt = (Get-FileHash $dotm -Algorithm SHA256).Hash.ToLower()
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    $entries = @($archive.Entries | Where-Object { $_.Name -ne '' })
+    $names = @($entries | ForEach-Object { $_.Name })
+    foreach ($name in $expected) {
+        if ($names -notcontains $name) { throw "The zip is missing $name." }
+    }
+    $stray = @($names | Where-Object { $expected -notcontains $_ })
+    if ($stray.Count -gt 0) {
+        Write-Warning ('Unexpected files in the zip: ' + ($stray -join ', '))
+    }
+    $entry = $entries | Where-Object { $_.Name -eq 'QCAA Word Count Tool.dotm' } | Select-Object -First 1
+    $stream = $entry.Open()
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $hashInside = ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower()
+    }
+    finally {
+        $stream.Dispose()
+        if ($sha) { $sha.Dispose() }
+    }
+}
+finally { $archive.Dispose() }
+if ($hashInside -ne $hashBuilt) {
+    throw "The zip contains $hashInside but the build just made $hashBuilt. Do not publish this zip."
+}
+Write-Host "  zip contains the build just made ($($hashBuilt.Substring(0,16)))"
+
 Write-Host ''
 Write-Host '== ready to release ==' -ForegroundColor Green
 Write-Host ("  version.json      " + $manifest.version)
@@ -61,5 +106,10 @@ Write-Host ("  dotm              " + (Get-Item $dotm).Length + " bytes  " + (Get
 Write-Host ("  zip               " + (Get-Item $zip).Length + " bytes  " + (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())
 Write-Host ("  zip path          " + $zip)
 Write-Host ''
-Write-Host 'Next: create or edit the release for THIS version, attach the zip above, publish,'
-Write-Host 'then install the same zip locally and confirm Check for updates says up to date.'
+Write-Host 'Next:'
+Write-Host '  1. Create the release for THIS version, attach the zip above, publish it.'
+Write-Host '     Do not push a version.json bump that teachers would act on yet.'
+Write-Host '  2. Run scripts\verify_published.ps1 - it downloads the published asset'
+Write-Host '     and fails unless that asset reports the number in version.json.'
+Write-Host '  3. Only when it passes: commit dist\, then push. Pushing version.json is'
+Write-Host '     what tells every installed copy an update exists.'
