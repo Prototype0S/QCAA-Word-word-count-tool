@@ -1,6 +1,7 @@
+param([string]$Path = (Join-Path $env:APPDATA "Microsoft\Word\STARTUP\QCAA Word Count Tool.dotm"))
 $ErrorActionPreference = 'Stop'
 $src = "C:\Users\Edward Carroll\OneDrive\Documents\deepseek-harness\default-workspace\qcqa-word-count\src"
-$installed = Join-Path $env:APPDATA "Microsoft\Word\STARTUP\QCAA Word Count Tool.dotm"
+$installed = $Path
 $log = "C:\Users\Edward Carroll\OneDrive\Documents\deepseek-harness\default-workspace\_qcqa-build\probe_installed.txt"
 if (Test-Path $log) { Remove-Item $log -Force }
 $app = New-Object -ComObject Word.Application
