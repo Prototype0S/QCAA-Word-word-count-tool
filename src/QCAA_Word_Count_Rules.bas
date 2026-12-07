@@ -302,12 +302,7 @@ Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
     Dim inTable As Boolean
     Dim tokenTotal As Long
     Dim i As Long
-    Dim mathyCount As Long
-    Dim letterChars As Long
     Dim equationHeavy As Boolean
-    Dim tokenStarts() As Long
-    Dim tokenEnds() As Long
-    Dim tokenExcluded() As Boolean
     Set mainStory = doc.StoryRanges(wdMainTextStory)
     Set regex = QCAA_Regex(QCAA_WordPattern)
     QCAA_BodyWords = 0
@@ -333,55 +328,26 @@ Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
         If regex.Test(paraText) Then
             Set matches = regex.Execute(paraText)
             tokenTotal = matches.count
-            ReDim tokenStarts(1 To tokenTotal)
-            ReDim tokenEnds(1 To tokenTotal)
-            ReDim tokenExcluded(1 To tokenTotal)
-            mathyCount = 0
-            For i = 1 To tokenTotal
-                Set m = matches(i - 1)
-                tokenStarts(i) = para.Range.Start + m.FirstIndex
-                tokenEnds(i) = tokenStarts(i) + m.Length
-                tokenExcluded(i) = QCAA_IsRangeOverlappingExcluded(tokenStarts(i), tokenEnds(i))
-                If tokenExcluded(i) Then mathyCount = mathyCount + 1
-            Next i
             ' A paragraph made mostly of digits and operators is a calculation.
             ' QCAA excludes calculations, so the single-letter variables in it
-            ' ("V" in "V = 4.5 x 3") are not words. Counting excluded word
-            ' tokens cannot detect this, because numbers and operators are not
-            ' word tokens at all, so the paragraph is measured by characters.
-            equationHeavy = False
-            If QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then
-                letterChars = 0
-                mathyCount = 0
-                For i = 1 To Len(paraText)
-                    If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
-                        letterChars = letterChars + 1
-                    ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
-                        mathyCount = mathyCount + 1
-                    End If
-                Next i
-                If mathyCount >= letterChars Then equationHeavy = True
-            End If
-            For i = 1 To tokenTotal
-                Set m = matches(i - 1)
-                If tokenExcluded(i) Then
-                    QCAA_CountExcludedToken tokenStarts(i), tokenEnds(i)
-                ElseIf equationHeavy And QCAA_IsSingleLetterVariable(m.Value) Then
-                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
-                ElseIf QCAA_IsMathVariableToken(paraText, m.FirstIndex + 1, m.Value) Then
-                    ' "x² + y² = z²" and "πr²": the letter is part of the
-                    ' equation, so it is not a word.
-                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
-                ElseIf QCAA_TokenIsOrdinalSuffix(paraText, m.FirstIndex, m.Value) Then
-                    ' "3rd" is a number, so its "rd" is not a word.
-                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
-                Else
+            ' ("V" in "V = 4.5 x 3") are not words. One shared helper keeps the
+            ' count, the before-position count and the excess-word copy aligned.
+            equationHeavy = QCAA_ParagraphIsEquationHeavy(paraText)
+            For i = 0 To tokenTotal - 1
+                Set m = matches(i)
+                tokenStart = para.Range.Start + m.FirstIndex
+                tokenEnd = tokenStart + m.Length
+                If QCAA_IsRangeOverlappingExcluded(tokenStart, tokenEnd) Then
+                    QCAA_CountExcludedToken tokenStart, tokenEnd
+                ElseIf QCAA_TokenIsCounted(paraText, m.FirstIndex, m.Value, equationHeavy) Then
                     count = count + 1
                     If inTable Then
                         QCAA_TableWords = QCAA_TableWords + 1
                     Else
                         QCAA_BodyWords = QCAA_BodyWords + 1
                     End If
+                Else
+                    QCAA_ExclNumberWords = QCAA_ExclNumberWords + 1
                 End If
             Next i
         End If
@@ -390,6 +356,39 @@ Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
     QCAA_NoteWordsCount = QCAA_CountNoteWords(doc)
     QCAA_CountIncludedWords = count + QCAA_TextBoxWordsCount + QCAA_NoteWordsCount
 End Function
+
+Public Function QCAA_ParagraphIsEquationHeavy(ByVal paraText As String) As Boolean
+    ' True when a paragraph containing "=" or an operator is made mostly of
+    ' non-letter characters. Shared so every counting path agrees.
+    Dim i As Long
+    Dim letterChars As Long
+    Dim otherChars As Long
+    QCAA_ParagraphIsEquationHeavy = False
+    If Not QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then Exit Function
+    For i = 1 To Len(paraText)
+        If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
+            letterChars = letterChars + 1
+        ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
+            otherChars = otherChars + 1
+        End If
+    Next i
+    If otherChars >= letterChars Then QCAA_ParagraphIsEquationHeavy = True
+End Function
+
+Public Function QCAA_TokenIsCounted(ByVal paraText As String, _
+                                    ByVal firstIndexZeroBased As Long, _
+                                    ByVal tok As String, _
+                                    ByVal equationHeavy As Boolean) As Boolean
+    ' The three per-token rules that turn a regex word token into a counted
+    ' word. One implementation so the count and every verification copy stay
+    ' in step.
+    QCAA_TokenIsCounted = False
+    If equationHeavy And QCAA_IsSingleLetterVariable(tok) Then Exit Function
+    If QCAA_IsMathVariableToken(paraText, firstIndexZeroBased + 1, tok) Then Exit Function
+    If QCAA_TokenIsOrdinalSuffix(paraText, firstIndexZeroBased, tok) Then Exit Function
+    QCAA_TokenIsCounted = True
+End Function
+
 
 Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
     ' The counter skips calculation variables, equation variables (x², πr²,
@@ -404,8 +403,6 @@ Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
     Dim matches As Object
     Dim m As Object
     Dim i As Long
-    Dim letterChars As Long
-    Dim mathyCount As Long
     Dim tokenStart As Long
     Dim tokenEnd As Long
     Dim pairStart As Long
@@ -423,19 +420,7 @@ Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
         If Err.Number = 0 And Len(paraText) > 0 Then
             pairStart = para.Range.Start
             If words.Test(paraText) Then
-                equationHeavy = False
-                If QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then
-                    letterChars = 0
-                    mathyCount = 0
-                    For i = 1 To Len(paraText)
-                        If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
-                            letterChars = letterChars + 1
-                        ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
-                            mathyCount = mathyCount + 1
-                        End If
-                    Next i
-                    If mathyCount >= letterChars Then equationHeavy = True
-                End If
+                equationHeavy = QCAA_ParagraphIsEquationHeavy(paraText)
                 Set matches = words.Execute(paraText)
                 For i = 0 To matches.count - 1
                     Set m = matches(i)
@@ -538,36 +523,16 @@ Public Function QCAA_CountIncludedWordsBeforePosition(ByVal doc As Document, ByV
     Dim tokenStart As Long
     Dim tokenEnd As Long
     Dim count As Long
-    Dim letterChars As Long
-    Dim mathy As Long
     Dim equationHeavy As Boolean
-    Dim i As Long
     Set mainStory = doc.StoryRanges(wdMainTextStory)
-    Set regex = CreateObject("VBScript.RegExp")
-    With regex
-        .Global = True
-        .IgnoreCase = True
-        .pattern = QCAA_WordPattern
-    End With
+    Set regex = QCAA_Regex(QCAA_WordPattern)
     count = 0
     For Each para In mainStory.Paragraphs
         If para.Range.Start >= stopPos Then Exit For
         paraText = QCAA_CountText(para.Range.text)
-        ' The same three per-token rules as QCAA_CountIncludedWords, so this
-        ' count keeps agreeing with the headline count on equation-heavy text.
-        equationHeavy = False
-        If QCAA_Regex("[=+" & ChrW(215) & ChrW(247) & ChrW(8594) & "]").Test(paraText) Then
-            letterChars = 0
-            mathy = 0
-            For i = 1 To Len(paraText)
-                If QCAA_IsLetterChar(Mid$(paraText, i, 1)) Then
-                    letterChars = letterChars + 1
-                ElseIf Len(Trim$(Mid$(paraText, i, 1))) > 0 Then
-                    mathy = mathy + 1
-                End If
-            Next i
-            If mathy >= letterChars Then equationHeavy = True
-        End If
+        ' The same per-token rules as QCAA_CountIncludedWords, through the
+        ' shared helpers, so this count cannot drift from the headline count.
+        equationHeavy = QCAA_ParagraphIsEquationHeavy(paraText)
         If regex.Test(paraText) Then
             Set matches = regex.Execute(paraText)
             For Each m In matches
@@ -575,12 +540,8 @@ Public Function QCAA_CountIncludedWordsBeforePosition(ByVal doc As Document, ByV
                 tokenEnd = tokenStart + m.Length
                 If tokenStart >= stopPos Then Exit For
                 If Not QCAA_IsRangeOverlappingExcluded(tokenStart, tokenEnd) Then
-                    If Not (equationHeavy And QCAA_IsSingleLetterVariable(m.value)) Then
-                        If Not QCAA_TokenIsOrdinalSuffix(paraText, m.FirstIndex, m.value) Then
-                            If Not QCAA_IsMathVariableToken(paraText, m.FirstIndex + 1, m.value) Then
-                                count = count + 1
-                            End If
-                        End If
+                    If QCAA_TokenIsCounted(paraText, m.FirstIndex, m.Value, equationHeavy) Then
+                        count = count + 1
                     End If
                 End If
             Next m
@@ -877,54 +838,50 @@ Public Sub QCAA_AddDeletedTextExclusions(ByVal doc As Document)
     Dim finder As Object
     Dim hits As Long
     On Error Resume Next
+    ' Main story only. Exclusion ranges are stored in main-story coordinates,
+    ' so walking NextStoryRange used to add footnote, header and text-frame
+    ' offsets into the same list and could exclude or delete unrelated body
+    ' text at the same offset. Note text is handled separately by
+    ' QCAA_CountStoryWords, which already skips struck and hidden paragraphs.
     Set searchRng = doc.StoryRanges(wdMainTextStory)
-    Do While Not searchRng Is Nothing
-        hits = 0
-        Set rng = searchRng.Duplicate
-        With rng.Find
-            .ClearFormatting
-            .Text = ""
-            .Replacement.Text = ""
-            .Forward = True
-            .Wrap = wdFindStop
-            .MatchWildcards = False
-            .Font.StrikeThrough = True
-            Do While .Execute
-                Set hit = rng.Duplicate
-                QCAA_AddRange hit.Start, hit.End, "Struck-through text", "Major"
-                QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(hit.Text)
-                hits = hits + 1
-                If hits > 50000 Then Exit Do
-                rng.Collapse 0
-            Loop
-        End With
-        Err.Clear
-        Set searchRng = searchRng.NextStoryRange
-    Loop
-    Set searchRng = doc.StoryRanges(wdMainTextStory)
-    Do While Not searchRng Is Nothing
-        hits = 0
-        Set rng = searchRng.Duplicate
-        With rng.Find
-            .ClearFormatting
-            .Text = ""
-            .Replacement.Text = ""
-            .Forward = True
-            .Wrap = wdFindStop
-            .MatchWildcards = False
-            .Font.Hidden = True
-            Do While .Execute
-                Set hit = rng.Duplicate
-                QCAA_AddRange hit.Start, hit.End, "Hidden text", "Major"
-                QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(hit.Text)
-                hits = hits + 1
-                If hits > 50000 Then Exit Do
-                rng.Collapse 0
-            Loop
-        End With
-        Err.Clear
-        Set searchRng = searchRng.NextStoryRange
-    Loop
+    hits = 0
+    Set rng = searchRng.Duplicate
+    With rng.Find
+        .ClearFormatting
+        .Text = ""
+        .Replacement.Text = ""
+        .Forward = True
+        .Wrap = wdFindStop
+        .MatchWildcards = False
+        .Font.StrikeThrough = True
+        Do While .Execute
+            Set hit = rng.Duplicate
+            QCAA_AddRange hit.Start, hit.End, "Struck-through text", "Major"
+            QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(hit.Text)
+            hits = hits + 1
+            If hits > 50000 Then Exit Do
+            rng.Collapse 0
+        Loop
+    End With
+    Err.Clear
+    Set rng = searchRng.Duplicate
+    With rng.Find
+        .ClearFormatting
+        .Text = ""
+        .Replacement.Text = ""
+        .Forward = True
+        .Wrap = wdFindStop
+        .MatchWildcards = False
+        .Font.Hidden = True
+        Do While .Execute
+            Set hit = rng.Duplicate
+            QCAA_AddRange hit.Start, hit.End, "Hidden text", "Major"
+            QCAA_JudgementWords = QCAA_JudgementWords + QCAA_PatternWordCount(hit.Text)
+            hits = hits + 1
+            If hits > 50000 Then Exit Do
+            rng.Collapse 0
+        Loop
+    End With
     On Error GoTo 0
 End Sub
 
@@ -969,8 +926,17 @@ End Sub
 
 Public Function QCAA_IsCaptionStyleParagraph(ByVal para As Paragraph) As Boolean
     ' Word's own Caption style is used only for captions, so it is definitive.
+    ' Compare against the built-in style object as well as the localised name:
+    ' "Beschriftung" or "Légende" does not start with "caption". Comparing with
+    ' the wdStyleCaption constant works in every UI language.
     Dim styleName As String
     On Error Resume Next
+    QCAA_IsCaptionStyleParagraph = (para.Range.Style = wdStyleCaption)
+    Err.Clear
+    If QCAA_IsCaptionStyleParagraph Then
+        On Error GoTo 0
+        Exit Function
+    End If
     styleName = LCase$(Trim$(CStr(para.Range.Style.NameLocal)))
     On Error GoTo 0
     QCAA_IsCaptionStyleParagraph = (Left$(styleName, 7) = "caption")
@@ -979,11 +945,22 @@ End Function
 Public Function QCAA_IsHeadingStyleParagraph(ByVal para As Paragraph) As Boolean
     ' Only the style is inspected: a bold, short, full-stop-less caption reads
     ' like a heading under the layout tests, so those must not veto captions.
+    ' OutlineLevel catches localised heading styles ("Überschrift 1").
     Dim styleName As String
+    Dim outline As Long
     On Error Resume Next
     styleName = LCase$(Trim$(CStr(para.Range.Style.NameLocal)))
+    outline = para.Range.ParagraphFormat.OutlineLevel
     On Error GoTo 0
-    QCAA_IsHeadingStyleParagraph = (Left$(styleName, 7) = "heading")
+    If Left$(styleName, 7) = "heading" Then
+        QCAA_IsHeadingStyleParagraph = True
+        Exit Function
+    End If
+    If outline >= wdOutlineLevel1 And outline <= wdOutlineLevel9 Then
+        QCAA_IsHeadingStyleParagraph = True
+        Exit Function
+    End If
+    QCAA_IsHeadingStyleParagraph = False
 End Function
 
 Public Function QCAA_IsSourceOrBylineText(ByVal rawText As String) As Boolean
@@ -1052,34 +1029,39 @@ Public Sub QCAA_AddContentsParagraphExclusions(ByVal doc As Document)
 End Sub
 
 Public Function QCAA_GetContentsParagraphRanges(ByVal doc As Document) As Collection
+    ' More than one block is possible: a Contents page is often followed by a
+    ' separate List of Figures / List of Tables. The old version stopped at
+    ' the first non-contents paragraph and counted those later blocks. A block
+    ' ends at an unrelated paragraph and the scan then looks for the next
+    ' contents heading, with per-block limits so body text cannot be swallowed.
     Dim ranges As Collection
     Dim mainStory As Range
     Dim para As Paragraph
     Dim cleanText As String
-    Dim foundStart As Boolean
-    Dim startPos As Long
-    Dim checkedAfterStart As Long
+    Dim inBlock As Boolean
+    Dim blockStart As Long
+    Dim checkedInBlock As Long
     Set ranges = New Collection
     Set mainStory = doc.StoryRanges(wdMainTextStory)
-    foundStart = False
-    checkedAfterStart = 0
+    inBlock = False
     For Each para In mainStory.Paragraphs
         cleanText = QCAA_NormaliseHeadingText(para.Range.text)
-        If Not foundStart Then
-            If QCAA_IsContentsHeading(cleanText) Or QCAA_IsTOCStyleParagraph(para) Then
-                foundStart = True
-                startPos = para.Range.Start
-                checkedAfterStart = 0
-                ranges.Add doc.Range(para.Range.Start, para.Range.End)
-            End If
-        Else
-            checkedAfterStart = checkedAfterStart + 1
-            If checkedAfterStart > 80 Then Exit For
-            If para.Range.Start > startPos + 25000 Then Exit For
-            If QCAA_IsLikelyContentsParagraph(para) Or QCAA_IsBlankOrPageBreakParagraph(para) Then
+        If inBlock Then
+            checkedInBlock = checkedInBlock + 1
+            If checkedInBlock > 80 Or para.Range.Start > blockStart + 25000 Then
+                inBlock = False
+            ElseIf QCAA_IsLikelyContentsParagraph(para) Or QCAA_IsBlankOrPageBreakParagraph(para) Then
                 ranges.Add doc.Range(para.Range.Start, para.Range.End)
             Else
-                Exit For
+                inBlock = False
+            End If
+        End If
+        If Not inBlock Then
+            If QCAA_IsContentsHeading(cleanText) Or QCAA_IsTOCStyleParagraph(para) Then
+                inBlock = True
+                blockStart = para.Range.Start
+                checkedInBlock = 0
+                ranges.Add doc.Range(para.Range.Start, para.Range.End)
             End If
         End If
     Next para
@@ -1098,16 +1080,24 @@ Public Function QCAA_IsContentsHeading(ByVal cleanText As String) As Boolean
 End Function
 
 Public Function QCAA_IsTOCStyleParagraph(ByVal para As Paragraph) As Boolean
+    ' Built-in style objects first: the localised name of TOC 1 is not "toc 1"
+    ' in every UI language.
     Dim styleName As String
+    QCAA_IsTOCStyleParagraph = False
     On Error Resume Next
-    styleName = CStr(para.Range.Style.NameLocal)
+    If para.Range.Style = wdStyleTOC1 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC2 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC3 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC4 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC5 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC6 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC7 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC8 Then QCAA_IsTOCStyleParagraph = True
+    If para.Range.Style = wdStyleTOC9 Then QCAA_IsTOCStyleParagraph = True
+    Err.Clear
+    styleName = LCase$(Trim$(CStr(para.Range.Style.NameLocal)))
     On Error GoTo 0
-    styleName = LCase$(Trim$(styleName))
-    If Left$(styleName, 3) = "toc" Then
-        QCAA_IsTOCStyleParagraph = True
-    Else
-        QCAA_IsTOCStyleParagraph = False
-    End If
+    If Left$(styleName, 3) = "toc" Then QCAA_IsTOCStyleParagraph = True
 End Function
 
 Public Function QCAA_IsBlankOrPageBreakParagraph(ByVal para As Paragraph) As Boolean
@@ -1457,7 +1447,15 @@ Public Function QCAA_IsTerminalSectionHeading(ByVal para As Paragraph, _
 End Function
 Public Function QCAA_IsAbstractHeading(ByVal cleanText As String) As Boolean
     cleanText = Trim$(LCase$(cleanText))
-    QCAA_IsAbstractHeading = (cleanText = "abstract")
+    If cleanText = "abstract" Then
+        QCAA_IsAbstractHeading = True
+    ElseIf Left$(cleanText, 9) = "abstract " Then
+        ' "Abstract (continued)" and "Abstract - extended" are still the
+        ' abstract heading; the old exact match counted them as body text.
+        QCAA_IsAbstractHeading = (QCAA_TextWordCount(cleanText) <= 4)
+    Else
+        QCAA_IsAbstractHeading = False
+    End If
 End Function
 
 Public Function QCAA_IsReferenceHeading(ByVal cleanText As String) As Boolean
@@ -1494,7 +1492,7 @@ Public Function QCAA_IsAppendixHeading(ByVal cleanText As String) As Boolean
             QCAA_IsAppendixHeading = True
             Exit Function
     End Select
-    If QCAA_TextWordCount(cleanText) <= 3 Then
+    If QCAA_TextWordCount(cleanText) <= 8 Then
         If Left$(cleanText, 9) = "appendix " Then
             QCAA_IsAppendixHeading = True
             Exit Function
@@ -1517,10 +1515,16 @@ Public Function QCAA_IsHeadingParagraph(ByVal para As Paragraph) As Boolean
     Dim wordCount As Long
     Dim isBold As Boolean
     Dim fontSize As Single
+    Dim outline As Long
     On Error Resume Next
     styleName = CStr(para.Range.Style.NameLocal)
-    fontSize = para.Range.Font.Size
-    isBold = (para.Range.Font.Bold <> 0)
+    outline = para.Range.ParagraphFormat.OutlineLevel
+    ' Word returns wdUndefined (9999999) for mixed formatting. Comparing
+    ' "Bold <> 0" treated that as bold, so a body paragraph with one bold word
+    ' could be read as a heading. Require the whole paragraph to be bold.
+    isBold = (para.Range.Font.Bold = True)
+    fontSize = 0
+    If para.Range.Font.Size < 1000 Then fontSize = para.Range.Font.Size
     On Error GoTo 0
     styleName = LCase$(Trim$(styleName))
     txt = QCAA_CleanParagraphText(para.Range.text)
@@ -1533,6 +1537,10 @@ Public Function QCAA_IsHeadingParagraph(ByVal para As Paragraph) As Boolean
         Exit Function
     End If
     If Left$(styleName, 7) = "heading" Then
+        QCAA_IsHeadingParagraph = True
+        Exit Function
+    End If
+    If outline >= wdOutlineLevel1 And outline <= wdOutlineLevel9 Then
         QCAA_IsHeadingParagraph = True
         Exit Function
     End If
@@ -1559,7 +1567,13 @@ Public Function QCAA_CitationNamePattern() As String
 End Function
 
 Public Function QCAA_CitationPagePattern() As String
-    QCAA_CitationPagePattern = "(?:\s*,\s*pp?\.?\s*\d+(?:\s*[-\" & ChrW(8211) & ChrW(8212) & "]\s*\d+)?)?"
+    ' APA uses a comma before a locator ("p. 4"); Harvard often omits it and
+    ' may cite a paragraph, chapter or figure instead of a page. The comma is
+    ' optional and the locator vocabulary is wider, so both styles match.
+    Dim loc As String
+    loc = "(?:pp?|para|paras|ch|chap|sec|sect|fig|tbl|table)\.?\s*" & _
+          "(?:\d+|[ivxlc]+)(?:\s*[-\" & ChrW(8211) & ChrW(8212) & "]\s*(?:\d+|[ivxlc]+))?"
+    QCAA_CitationPagePattern = "(?:\s*,?\s*" & loc & ")?"
 End Function
 
 Public Function QCAA_CitationPatterns() As Variant
@@ -1587,42 +1601,49 @@ Public Function QCAA_CitationPatterns() As Variant
     yr = QCAA_YearTokenPattern()
     pageP = QCAA_CitationPagePattern()
 
+    ' Author-year separator is "\s*,?\s*" throughout: APA uses a comma
+    ' ("Smith, 2020") and Harvard usually omits it ("Smith 2020"). QCAA does
+    ' not prescribe a style, so both are excluded from the count.
+    '
     ' 1. Author, year, page.
     pats(0) = "\(\s*" & nameP & "(?:\s*,\s*" & nameP & ")*" & _
               "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & _
               "(?:\s+et\s+al\.?)?" & _
-              "\s*,\s*" & yr & "\s*,\s*pp?\.?\s*(?:\d+|[ivxlc]+)(?:\s*[-\" & ChrW(8211) & ChrW(8212) & "]\s*(?:\d+|[ivxlc]+))?\s*\)"
+              "\s*,?\s*" & yr & pageP & "\s*\)"
     ' 2. Same author, several years.
-    pats(1) = "\(\s*" & nameP & "\s*,\s*" & yr & "(?:\s*,\s*" & yr & ")+\s*\)"
+    pats(1) = "\(\s*" & nameP & "\s*,?\s*" & yr & _
+              "(?:\s*(?:,|\s)\s*" & yr & ")+\s*\)"
     ' 3. Several sources separated by semicolons.
     pats(2) = "\(\s*" & nameP & "(?:\s+(?:&|and)\s+" & nameP & ")?" & _
-              "(?:\s+et\s+al\.?)?" & "\s*,\s*" & yr & pageP & _
+              "(?:\s+et\s+al\.?)?" & "\s*,?\s*" & yr & pageP & _
               "(?:\s*;\s*" & nameP & "(?:\s+(?:&|and)\s+" & nameP & ")?" & _
-              "(?:\s+et\s+al\.?)?" & "\s*,\s*" & yr & pageP & ")+\s*\)"
+              "(?:\s+et\s+al\.?)?" & "\s*,?\s*" & yr & pageP & ")+\s*\)"
     ' 4. Secondary source: (Smith, 2020, as cited in Jones, 2021).
     pats(3) = "\(\s*" & nameP & "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & _
-              "\s*,\s*" & yr & "\s*,?\s+as\s+cited\s+in\s+" & nameP & _
-              "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & "\s*,\s*" & yr & "\s*\)"
+              "\s*,?\s*" & yr & "\s*,?\s+as\s+cited\s+in\s+" & nameP & _
+              "(?:\s*,?\s*(?:&|and)\s+" & nameP & ")?" & "\s*,?\s*" & yr & "\s*\)"
     ' 5. Three or more authors listed in full.
     pats(4) = "\(\s*" & nameP & "(?:\s*(?:,|&|and)\s*" & nameP & ")+" & _
               "(?:\s*,?\s*&?\s*" & nameP & ")?" & _
-              "\s*,\s*" & yr & pageP & "\s*\)"
+              "\s*,?\s*" & yr & pageP & "\s*\)"
     ' 6. Et al.
-    pats(5) = "\(\s*" & nameP & "\s+et\s+al\.?\s*,\s*" & yr & pageP & "\s*\)"
+    pats(5) = "\(\s*" & nameP & "\s+et\s+al\.?\s*,?\s*" & yr & pageP & "\s*\)"
     ' 7. Single-word author, no date.
     pats(6) = "\(\s*" & nameP & "(?:\s+(?:&|and)\s+" & nameP & ")?" & _
-              "(?:\s+et\s+al\.?)?" & "\s*,\s*" & QCAA_YearTokenPattern() & pageP & "\s*\)"
+              "(?:\s+et\s+al\.?)?" & "\s*,?\s*" & yr & pageP & "\s*\)"
     ' 8. Multi-word author, no date: (Exposure Draft, n.d.).
     pats(7) = "\(\s*" & nameP & "(?:\s+[A-Za-z][A-Za-z" & Chr(39) & ChrW(8217) & "\-]+){1,8}" & _
-              "\s*\.?\s*,\s*n\.?\s*d\.?" & pageP & "\s*\)"
-    ' 9. Plain (Author, year).
-    pats(8) = "\(\s*" & nameP & "\s*,\s*" & yr & pageP & "\s*\)"
-    ' 10. A few capitalised words then a year.
-    pats(9) = "\(\s*" & nameP & "(?:\s+" & nameP & "){0,5}\s*\.?\s*,\s*" & yr & "\s*\)"
-    ' 11. A web page title used as the author, anything up to a year.
+              "\s*\.?\s*,?\s*n\.?\s*d\.?" & pageP & "\s*\)"
+    ' 9. Plain (Author, year) and (Author year).
+    pats(8) = "\(\s*" & nameP & "\s*,?\s*" & yr & pageP & "\s*\)"
+    ' 10. A few capitalised words then a year (Harvard corporate author).
+    pats(9) = "\(\s*" & nameP & "(?:\s+" & nameP & "){0,5}\s*\.?\s*,?\s*" & yr & pageP & "\s*\)"
+    ' 11. A web page title used as the author, anything up to a year. The comma
+    ' stays required here: with the comma optional this broad pattern also
+    ' matches ordinary prose such as "(the campaign began 2020)".
     pats(10) = "\(\s*[A-Z][^()]{0,120}?,\s*" & yr & pageP & "\s*\)"
     ' 12. Organisation name as author.
-    pats(11) = "\(\s*" & nameP & "(?:\s+" & nameP & "){1,6}\s*,\s*" & yr & "\s*\)"
+    pats(11) = "\(\s*" & nameP & "(?:\s+" & nameP & "){1,6}\s*,?\s*" & yr & pageP & "\s*\)"
     ' 13. Narrative form with a title: "According to the AKG Report (n.d.)".
     pats(12) = "\b(?!(?:According|As|However|Therefore|Thus|Moreover|Furthermore|Additionally|Although|While|When|Where|Since|Because|Despite|Besides|Also|In|Of|On|At|By|For|From|With|This|These|That|Those|It)\b)" & _
                nameP & "(?:\s+(?:" & nameP & "|[A-Z]\.|of|the|to|in|on|at|for|and|by|with|from|a|an)){1,12}" & _
@@ -2113,23 +2134,6 @@ Public Function QCAA_IsDigit(ByVal ch As String) As Boolean
     End If
 End Function
 
-Public Function QCAA_IsAllDigits(ByVal txt As String) As Boolean
-    Dim i As Long
-    Dim ch As String
-    txt = Trim$(txt)
-    If Len(txt) = 0 Then
-        QCAA_IsAllDigits = False
-        Exit Function
-    End If
-    For i = 1 To Len(txt)
-        ch = mid$(txt, i, 1)
-        If Not QCAA_IsDigit(ch) Then
-            QCAA_IsAllDigits = False
-            Exit Function
-        End If
-    Next i
-    QCAA_IsAllDigits = True
-End Function
 Public Function QCAA_CleanParagraphText(ByVal txt As String) As String
     txt = Replace(txt, Chr(13), " ")
     txt = Replace(txt, Chr(7), " ")
@@ -2138,33 +2142,22 @@ Public Function QCAA_CleanParagraphText(ByVal txt As String) As String
     txt = Replace(txt, vbTab, " ")
     txt = Replace(txt, Chr(160), " ")
     txt = Trim$(txt)
-    Dim guard As Long
-    For guard = 1 To 5000
-        If InStr(txt, "  ") = 0 Then Exit For
-        txt = Replace(txt, "  ", " ")
-    Next guard
-    QCAA_CleanParagraphText = txt
+    ' One regex collapse instead of a Replace loop that could run thousands
+    ' of times on a long paragraph.
+    txt = QCAA_Regex("\s{2,}").Replace(txt, " ")
+    QCAA_CleanParagraphText = Trim$(txt)
 End Function
 
 Public Function QCAA_NormaliseHeadingText(ByVal txt As String) As String
     Dim regex As Object
     txt = QCAA_CleanParagraphText(txt)
     txt = LCase$(txt)
-    Set regex = CreateObject("VBScript.RegExp")
-    With regex
-        .Global = False
-        .IgnoreCase = True
-        .pattern = "^\s*(section\s*)?\d+(\.\d+)*[\.\):\-\s]+"
-    End With
+    Set regex = QCAA_Regex("^\s*(section\s*)?\d+(\.\d+)*[\.\):\-\s]+")
     If regex.Test(txt) Then
         txt = regex.Replace(txt, "")
     End If
     txt = Trim$(txt)
-    Dim guard As Long
-    For guard = 1 To 5000
-        If InStr(txt, "  ") = 0 Then Exit For
-        txt = Replace(txt, "  ", " ")
-    Next guard
+    txt = QCAA_Regex("\s{2,}").Replace(txt, " ")
     Do While Len(txt) > 0 And _
         (Right$(txt, 1) = ":" Or Right$(txt, 1) = "." Or Right$(txt, 1) = "-")
         txt = Left$(txt, Len(txt) - 1)
@@ -2230,16 +2223,6 @@ Public Sub QCAA_InitPattern()
     joiners = "0-9" & ChrW(8320) & "-" & ChrW(8329) & ChrW(8304) & ChrW(8308) & "-" & ChrW(8313) & ChrW(185) & ChrW(178) & ChrW(179)
     QCAA_WordPattern = "([A-Za-z]\.){2,}|[" & letters & "][" & letters & joiners & "]*([-/" & Chr(39) & ChrW(8217) & "][" & letters & joiners & "]+)*"
 End Sub
-
-Public Function QCAA_TokenHasDigit(ByVal token As String) As Boolean
-    Dim i As Long
-    For i = 1 To Len(token)
-        If QCAA_IsDigit(Mid$(token, i, 1)) Then
-            QCAA_TokenHasDigit = True
-            Exit Function
-        End If
-    Next i
-End Function
 
 Public Function QCAA_IsLetterChar(ByVal ch As String) As Boolean
     Dim code As Long
@@ -2340,6 +2323,44 @@ Public Function QCAA_ClampText(ByVal text As String, ByVal maxLen As Long) As St
     QCAA_ClampText = s
 End Function
 
+Public Function QCAA_HighlightNoteStruckText(ByVal para As Paragraph) As Long
+    ' A note paragraph normally carries an unstruck reference mark, so the
+    ' paragraph-level font is wdUndefined even when the note text is struck.
+    ' Find the struck and hidden runs and mark those, matching the body copy.
+    Dim passes As Variant
+    Dim p As Long
+    Dim rng As Range
+    Dim hit As Range
+    Dim marked As Long
+    passes = Array(0, 1)
+    On Error Resume Next
+    For p = LBound(passes) To UBound(passes)
+        Set rng = para.Range.Duplicate
+        With rng.Find
+            .ClearFormatting
+            .Text = ""
+            .Replacement.Text = ""
+            .Forward = True
+            .Wrap = wdFindStop
+            .MatchWildcards = False
+            If p = 0 Then
+                .Font.StrikeThrough = True
+            Else
+                .Font.Hidden = True
+            End If
+            Do While .Execute
+                Set hit = rng.Duplicate
+                hit.HighlightColorIndex = wdYellow
+                marked = marked + 1
+                rng.Collapse 0
+            Loop
+        End With
+        Err.Clear
+    Next p
+    On Error GoTo 0
+    QCAA_HighlightNoteStruckText = marked
+End Function
+
 Public Function QCAA_HighlightNoteExclusions(ByVal doc As Document) As Long
     ' The notes count skips bibliographic notes, and citation or link text
     ' inside the notes it does count. The verification copies used to leave
@@ -2381,24 +2402,30 @@ Public Function QCAA_HighlightNoteExclusions(ByVal doc As Document) As Long
                         If Len(snippet) > 0 Then
                             lead = InStr(1, para.Range.text, snippet, vbTextCompare) - 1
                         End If
-                        If para.Range.Font.StrikeThrough = True Or para.Range.Font.Hidden = True Then
-                            para.Range.HighlightColorIndex = wdYellow
-                            marked = marked + 1
-                        ElseIf QCAA_NoteLooksBibliographic(paraText) Then
+                        marked = marked + QCAA_HighlightNoteStruckText(para)
+                        If QCAA_NoteLooksBibliographic(paraText) Then
                             para.Range.HighlightColorIndex = wdYellow
                             marked = marked + 1
                         ElseIf lead >= 0 Then
                             If cites.Test(paraText) Then
                                 For Each c In cites.Execute(paraText)
-                                    doc.Range(para.Range.Start + lead + c.FirstIndex, _
-                                              para.Range.Start + lead + c.FirstIndex + c.Length).HighlightColorIndex = wdYellow
+                                    ' Note paragraphs live in the footnote/endnote
+                                    ' story: doc.Range addresses the main story,
+                                    ' so use the paragraph's own range as the
+                                    ' coordinate space.
+                                    Set textRng = para.Range.Duplicate
+                                    textRng.SetRange para.Range.Start + lead + c.FirstIndex, _
+                                                    para.Range.Start + lead + c.FirstIndex + c.Length
+                                    textRng.HighlightColorIndex = wdYellow
                                     marked = marked + 1
                                 Next c
                             End If
                             If links.Test(paraText) Then
                                 For Each l In links.Execute(paraText)
-                                    doc.Range(para.Range.Start + lead + l.FirstIndex, _
-                                              para.Range.Start + lead + l.FirstIndex + l.Length).HighlightColorIndex = wdYellow
+                                    Set textRng = para.Range.Duplicate
+                                    textRng.SetRange para.Range.Start + lead + l.FirstIndex, _
+                                                    para.Range.Start + lead + l.FirstIndex + l.Length
+                                    textRng.HighlightColorIndex = wdYellow
                                     marked = marked + 1
                                 Next l
                             End If
@@ -2478,7 +2505,11 @@ Public Function QCAA_CountStoryWords(ByVal doc As Document, ByVal storyType As L
                                     Next l
                                 End If
                             End If
-                            If Not inside Then count = count + 1
+                            If Not inside Then
+                                If Not QCAA_NoteTokenIsHiddenOrStruck(para, m.FirstIndex, m.Length) Then
+                                    count = count + 1
+                                End If
+                            End If
                         Next m
                     End If
                 End If
@@ -2488,6 +2519,20 @@ Public Function QCAA_CountStoryWords(ByVal doc As Document, ByVal storyType As L
     Loop
 SafeExit:
     QCAA_CountStoryWords = count
+End Function
+
+Public Function QCAA_NoteTokenIsHiddenOrStruck(ByVal para As Paragraph, _
+                                               ByVal firstIndex As Long, _
+                                               ByVal length As Long) As Boolean
+    ' A note paragraph usually contains an unstruck reference mark, so
+    ' para.Range.Font.StrikeThrough returns wdUndefined for a struck note and
+    ' the paragraph-level test misses it. Test the token's own range instead.
+    Dim rng As Range
+    On Error Resume Next
+    Set rng = para.Range.Duplicate
+    rng.SetRange para.Range.Start + firstIndex, para.Range.Start + firstIndex + length
+    QCAA_NoteTokenIsHiddenOrStruck = (rng.Font.StrikeThrough = True) Or (rng.Font.Hidden = True)
+    On Error GoTo 0
 End Function
 
 Public Function QCAA_NoteLooksBibliographic(ByVal txt As String) As Boolean

@@ -27,7 +27,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-powershell -NoProfile -Command "try { Unblock-File -LiteralPath '%DEST%' -ErrorAction Stop } catch { try { Remove-Item -LiteralPath '%DEST%:Zone.Identifier' -ErrorAction Stop } catch {} }" >nul 2>&1
+powershell -NoProfile -Command "try { Unblock-File -LiteralPath $env:DEST -ErrorAction Stop } catch { try { Remove-Item -LiteralPath ($env:DEST + ':Zone.Identifier') -ErrorAction Stop } catch {} }" >nul 2>&1
 echo Installed to:
 echo   %DEST%
 echo.

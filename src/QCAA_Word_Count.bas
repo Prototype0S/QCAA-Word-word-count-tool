@@ -57,7 +57,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "1.3.1"
+Public Const QCAA_TOOL_VERSION As String = "1.4"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -87,6 +87,7 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
     Dim worstCase As Long
     Dim statedCount As Long
     Dim statedPhrase As String
+    Dim pageCount As Long
     Dim msg As String
     Dim choice As Variant
     Dim prompt As String
@@ -123,12 +124,23 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
     On Error GoTo ErrorHandler
     difference = standardCount - qcaaCount
     worstCase = qcaaCount + QCAA_JudgementWords
+    ' QCAA assesses a page count alongside the word count. Word's own page
+    ' statistic is reported as-is; excluded front/back matter still counts
+    ' towards it, so the label says so.
+    pageCount = -1
+    On Error Resume Next
+    pageCount = doc.ComputeStatistics(wdStatisticPages, True)
+    If Err.Number <> 0 Then
+        pageCount = -1
+        Err.Clear
+    End If
+    On Error GoTo ErrorHandler
     ' A student often types "Word count: 796" on the title page. Compare the
     ' detected count with it so a mismatch is visible straight away.
     statedCount = QCAA_FindStatedWordCount(doc, statedPhrase)
     Application.StatusBar = False
     Application.ScreenUpdating = True
-    msg = QCAA_CountMessage(qcaaCount, standardCount, worstCase, statedCount, statedPhrase)
+    msg = QCAA_CountMessage(qcaaCount, standardCount, worstCase, statedCount, statedPhrase, pageCount)
     QCAA_Say msg, vbInformation, "QCAA Word Count Tool"
     prompt = "Optional: choose an output to generate." & vbCrLf & vbCrLf & _
              "Press Cancel or leave blank for count only / no output." & vbCrLf & vbCrLf & _
@@ -156,7 +168,8 @@ End Sub
 
 Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount As Long, _
                                    ByVal worstCase As Long, ByVal statedCount As Long, _
-                                   ByVal statedPhrase As String) As String
+                                   ByVal statedPhrase As String, _
+                                   Optional ByVal pageCount As Long = -1) As String
     ' Everything the first popup says. Kept in one function so the wording can
     ' be read back by the test harness without opening a modal message box.
     Dim msg As String
@@ -184,7 +197,12 @@ Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount A
     msg = msg & _
           "Worst case (also counts captions, raw-data tables and web links): " & worstCase & vbCrLf & _
           "Included: body " & QCAA_BodyWords & " | tables " & QCAA_TableWords & " | notes " & QCAA_NoteWordsCount & " | text boxes " & QCAA_TextBoxWordsCount & vbCrLf & _
-          "Excluded words: sections/captions/links " & QCAA_ExclMajorWords & " | numbers/symbols " & QCAA_ExclNumberWords & " | citations " & QCAA_ExclCitationWords & vbCrLf
+          "Excluded words: sections/captions/links " & QCAA_ExclMajorWords & " | equation/ordinal tokens " & QCAA_ExclNumberWords & " | citations " & QCAA_ExclCitationWords & vbCrLf
+    If pageCount >= 0 Then
+        msg = msg & "Pages (Word total, including title, contents and references): " & pageCount & vbCrLf
+    Else
+        msg = msg & "Pages: not available for this document" & vbCrLf
+    End If
     If standardCount >= 0 Then
         msg = msg & "Difference: " & difference & vbCrLf
     End If
@@ -618,6 +636,9 @@ Public Sub QCAA_AppendHighlightedSection(ByVal outputDoc As Document, ByVal orig
     dest.Collapse wdCollapseEnd
     Set dest = outputDoc.Range(outputDoc.Content.End - 1, outputDoc.Content.End - 1)
     dest.FormattedText = tempDoc.Range.FormattedText
+    ' FormattedText copies body content only: header/footer highlighting and
+    ' page setup from the highlighted copy would otherwise be lost.
+    QCAA_CopyHeadersToLastSections tempDoc, outputDoc
     tempDoc.Close SaveChanges:=wdDoNotSaveChanges
     outputDoc.Activate
     Exit Sub
@@ -672,41 +693,126 @@ Public Function QCAA_HighlightIncludedWordsAfterLimit(ByVal doc As Document, ByV
     Dim highlightedCount As Long
     Dim rng As Range
     Dim paraCounter As Long
+    Dim equationHeavy As Boolean
     Set mainStory = doc.StoryRanges(wdMainTextStory)
-    Set regex = CreateObject("VBScript.RegExp")
-    With regex
-        .Global = True
-        .IgnoreCase = True
-        .pattern = QCAA_WordPattern
-    End With
+    Set regex = QCAA_Regex(QCAA_WordPattern)
     includedCount = 0
     highlightedCount = 0
     paraCounter = 0
     For Each para In mainStory.Paragraphs
         paraCounter = paraCounter + 1
-        If paraCounter Mod 50 = 0 Then
+        If paraCounter Mod 100 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: highlighting excess words in paragraph " & paraCounter & "..."
             DoEvents
         End If
         paraText = QCAA_CountText(para.Range.text)
         If regex.Test(paraText) Then
             Set matches = regex.Execute(paraText)
+            equationHeavy = QCAA_ParagraphIsEquationHeavy(paraText)
             For Each m In matches
                 tokenStart = para.Range.Start + m.FirstIndex
                 tokenEnd = tokenStart + m.Length
                 If Not QCAA_IsRangeOverlappingExcluded(tokenStart, tokenEnd) Then
-                    includedCount = includedCount + 1
-                    If includedCount > wordLimit Then
-                        Set rng = doc.Range(tokenStart, tokenEnd)
-                        rng.HighlightColorIndex = wdBrightGreen
-                        highlightedCount = highlightedCount + 1
+                    ' Same per-token rules as the headline count: equation
+                    ' variables, ordinals and single-letter variables do not
+                    ' consume budget, so the green highlight starts where the
+                    ' count says it starts.
+                    If QCAA_TokenIsCounted(paraText, m.FirstIndex, m.Value, equationHeavy) Then
+                        includedCount = includedCount + 1
+                        If includedCount > wordLimit Then
+                            Set rng = doc.Range(tokenStart, tokenEnd)
+                            rng.HighlightColorIndex = wdBrightGreen
+                            highlightedCount = highlightedCount + 1
+                        End If
                     End If
                 End If
             Next m
         End If
     Next para
     highlightedCount = highlightedCount + QCAA_HighlightTextBoxWordsAfterLimit(doc, wordLimit, includedCount)
+    ' The headline count includes footnotes and endnotes, so the excess copy
+    ' must consume them too or it highlights nothing when the notes alone push
+    ' a response over the limit.
+    highlightedCount = highlightedCount + QCAA_HighlightNoteWordsAfterLimit(doc, wordLimit, includedCount)
     QCAA_HighlightIncludedWordsAfterLimit = highlightedCount
+End Function
+
+Public Function QCAA_HighlightNoteWordsAfterLimit(ByVal doc As Document, ByVal wordLimit As Long, ByRef includedCount As Long) As Long
+    ' Mirrors QCAA_CountStoryWords: skips struck, hidden and bibliographic
+    ' notes, and skips citation and link text inside the notes it counts.
+    Dim storyTypes As Variant
+    Dim s As Long
+    Dim storyRng As Range
+    Dim textRng As Range
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim words As Object
+    Dim cites As Object
+    Dim links As Object
+    Dim m As Object
+    Dim c As Object
+    Dim l As Object
+    Dim inside As Boolean
+    Dim skipped As Boolean
+    Dim rng As Range
+    Dim highlighted As Long
+    storyTypes = Array(wdFootnotesStory, wdEndnotesStory)
+    Set words = QCAA_Regex(QCAA_WordPattern)
+    Set cites = QCAA_RegexCase(QCAA_CitationPatternCombined())
+    Set links = QCAA_Regex("(https?://|www\.)[^\s<>]+")
+    On Error Resume Next
+    For s = LBound(storyTypes) To UBound(storyTypes)
+        Set storyRng = doc.StoryRanges(storyTypes(s))
+        Set textRng = storyRng
+        Do While Not textRng Is Nothing
+            For Each para In textRng.Paragraphs
+                Err.Clear
+                skipped = (para.Range.Font.StrikeThrough = True) Or (para.Range.Font.Hidden = True)
+                paraText = QCAA_CountText(para.Range.text)
+                If Len(paraText) > 0 And Not skipped Then
+                    If Not QCAA_NoteLooksBibliographic(paraText) Then
+                        If words.Test(paraText) Then
+                            For Each m In words.Execute(paraText)
+                                inside = False
+                                If cites.Test(paraText) Then
+                                    For Each c In cites.Execute(paraText)
+                                        If m.FirstIndex < c.FirstIndex + c.Length And m.FirstIndex + m.Length > c.FirstIndex Then
+                                            inside = True
+                                            Exit For
+                                        End If
+                                    Next c
+                                End If
+                                If Not inside And links.Test(paraText) Then
+                                    For Each l In links.Execute(paraText)
+                                        If m.FirstIndex < l.FirstIndex + l.Length And m.FirstIndex + m.Length > l.FirstIndex Then
+                                            inside = True
+                                            Exit For
+                                        End If
+                                    Next l
+                                End If
+                                If Not inside Then
+                                    If Not QCAA_NoteTokenIsHiddenOrStruck(para, m.FirstIndex, m.Length) Then
+                                        includedCount = includedCount + 1
+                                        If includedCount > wordLimit Then
+                                            Set rng = para.Range.Duplicate
+                                            rng.SetRange para.Range.Start + m.FirstIndex, _
+                                                         para.Range.Start + m.FirstIndex + m.Length
+                                            rng.HighlightColorIndex = wdBrightGreen
+                                            highlighted = highlighted + 1
+                                        End If
+                                    End If
+                                End If
+                            Next m
+                        End If
+                    End If
+                End If
+                Err.Clear
+            Next para
+            Set textRng = textRng.NextStoryRange
+        Loop
+    Next s
+    On Error GoTo 0
+    QCAA_HighlightNoteWordsAfterLimit = highlighted
 End Function
 
 Public Function QCAA_HighlightTextBoxWordsAfterLimit(ByVal doc As Document, ByVal wordLimit As Long, ByRef includedCount As Long) As Long
@@ -812,8 +918,23 @@ End Function
 Public Sub QCAA_ClearExistingHighlighting(ByVal doc As Document)
     Dim sec As Section
     Dim hf As HeaderFooter
+    Dim storyTypes As Variant
+    Dim s As Long
+    Dim storyRng As Range
     On Error Resume Next
     doc.StoryRanges(wdMainTextStory).HighlightColorIndex = wdNoHighlight
+    doc.StoryRanges(wdMainTextStory).Shading.BackgroundPatternColor = wdColorAutomatic
+    ' Running output option 1 twice used to leave old yellow and shading in
+    ' footnote and endnote text, because only the main story was cleared.
+    storyTypes = Array(wdFootnotesStory, wdEndnotesStory)
+    For s = LBound(storyTypes) To UBound(storyTypes)
+        Set storyRng = doc.StoryRanges(storyTypes(s))
+        Do While Not storyRng Is Nothing
+            storyRng.HighlightColorIndex = wdNoHighlight
+            storyRng.Shading.BackgroundPatternColor = wdColorAutomatic
+            Set storyRng = storyRng.NextStoryRange
+        Loop
+    Next s
     For Each sec In doc.Sections
         For Each hf In sec.Headers
             If hf.Exists Then hf.Range.HighlightColorIndex = wdNoHighlight
@@ -852,6 +973,31 @@ Public Sub QCAA_CopyHeadersFooters(ByVal sourceDoc As Document, ByVal targetDoc 
     On Error GoTo 0
 End Sub
 
+Public Sub QCAA_CopyHeadersToLastSections(ByVal sourceDoc As Document, ByVal targetDoc As Document)
+    ' Used after appending a section: copy headers/footers into the matching
+    ' trailing sections rather than overwriting the first section.
+    Dim offset As Long
+    Dim i As Long
+    Dim j As Long
+    On Error Resume Next
+    offset = targetDoc.Sections.count - sourceDoc.Sections.count
+    If offset < 0 Then offset = 0
+    For i = 1 To sourceDoc.Sections.count
+        For j = 1 To 3
+            If sourceDoc.Sections(i).Headers(j).Exists Then
+                targetDoc.Sections(offset + i).Headers(j).LinkToPrevious = False
+                targetDoc.Sections(offset + i).Headers(j).Range.FormattedText = sourceDoc.Sections(i).Headers(j).Range.FormattedText
+            End If
+            If sourceDoc.Sections(i).Footers(j).Exists Then
+                targetDoc.Sections(offset + i).Footers(j).LinkToPrevious = False
+                targetDoc.Sections(offset + i).Footers(j).Range.FormattedText = sourceDoc.Sections(i).Footers(j).Range.FormattedText
+            End If
+            Err.Clear
+        Next j
+    Next i
+    On Error GoTo 0
+End Sub
+
 Public Function QCAA_AskWordLimit() As Long
     Dim answer As String
     If QCAA_Silent Then
@@ -863,6 +1009,7 @@ Public Function QCAA_AskWordLimit() As Long
         Exit Function
     End If
     Dim value As Long
+    Dim numericText As String
     answer = InputBox("Enter the word limit for this task (for example 2000)." & vbCrLf & vbCrLf & _
                       "Leave blank or press Cancel to use " & QCAA_DEFAULT_WORD_LIMIT & ".", _
                       "QCAA Word Count Tool - word limit", CStr(QCAA_DEFAULT_WORD_LIMIT))
@@ -871,9 +1018,13 @@ Public Function QCAA_AskWordLimit() As Long
         QCAA_AskWordLimit = QCAA_DEFAULT_WORD_LIMIT
         Exit Function
     End If
-    If IsNumeric(answer) Then
-        value = CLng(Val(answer))
-        If value > 0 Then
+    ' "2,000" passed IsNumeric, but Val("2,000") stopped at the comma and the
+    ' limit silently became 2. Strip thousands separators and spaces first.
+    numericText = Replace(Replace(answer, ",", ""), " ", "")
+    numericText = Replace(numericText, Chr(160), "")
+    If IsNumeric(numericText) Then
+        If CDbl(numericText) > 0 And CDbl(numericText) < 10000000 Then
+            value = CLng(CDbl(numericText))
             QCAA_AskWordLimit = value
             Exit Function
         End If

@@ -3,7 +3,7 @@
 ## 1. Create the repository
 
 - github.com > New repository.
-- Name: `QCAA-Word-Count-Tool`. Visibility: **Public** (the update check runs
+- Name: `QCAA-Word-word-count-tool`. Visibility: **Public** (the update check runs
   unauthenticated; a private repo would need a token inside the template).
 - Tick "Add a README" if you want; either way you will replace it below.
 - Branch name `main` (the template assumes `main`; if yours is `master`, change
@@ -40,7 +40,7 @@ In `src/QCAA_Word_Count.bas`:
 ```vba
 Public Const QCAA_TOOL_VERSION As String = "1.0.0"
 Public Const QCAA_UPDATE_OWNER As String = "<your-github-username>"
-Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-Count-Tool"
+Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
 ```
 
@@ -52,7 +52,7 @@ Then in `version.json` at the repository root:
 ```json
 {
   "version": "1.0.0",
-  "url": "https://github.com/<owner>/QCAA-Word-Count-Tool/releases/latest",
+  "url": "https://github.com/<owner>/QCAA-Word-word-count-tool/releases/latest",
   "notes": ""
 }
 ```

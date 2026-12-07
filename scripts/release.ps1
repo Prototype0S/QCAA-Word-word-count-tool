@@ -36,6 +36,14 @@ Write-Host '== version check =='
 & python (Join-Path $PSScriptRoot 'check_version.py')
 if ($LASTEXITCODE -ne 0) { throw 'version.json and QCAA_TOOL_VERSION disagree.' }
 
+Write-Host '== regression cases =='
+& python (Join-Path $repo 'tests\make_cases.py') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate regression cases.' }
+& python (Join-Path $repo 'tests\make_cases2.py') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate regression cases.' }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tests\run_cases.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Regression cases failed; do not release this build.' }
+
 Write-Host '== build =='
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_dotm.ps1')
 
@@ -122,9 +130,9 @@ Write-Host ("  zip               " + (Get-Item $zip).Length + " bytes  " + (Get-
 Write-Host ("  zip path          " + $zip)
 Write-Host ''
 Write-Host 'Next:'
-Write-Host '  1. Create the release for THIS version, attach the zip above, publish it.'
-Write-Host '     Do not push a version.json bump that teachers would act on yet.'
-Write-Host '  2. Run scripts\verify_published.ps1 - it downloads the published asset'
-Write-Host '     and fails unless that asset reports the number in version.json.'
-Write-Host '  3. Only when it passes: commit dist\, then push. Pushing version.json is'
+Write-Host '  1. Commit dist\ and release-manifest.json and push them. The release'
+Write-Host '     workflow refuses to publish unless they match this verified build.'
+Write-Host '  2. Tag the commit (vX.Y.Z) and push the tag: publishing the release is'
 Write-Host '     what tells every installed copy an update exists.'
+Write-Host '  3. Run scripts\verify_published.ps1 - it downloads the published asset'
+Write-Host '     and fails unless that asset reports the number in version.json.'

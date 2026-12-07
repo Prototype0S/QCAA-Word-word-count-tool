@@ -2,11 +2,14 @@
 
 Run make_cases.py first (this only adds to the same folder).
 """
+import os
 import pathlib
 
 from docx import Document
 
-OUT = pathlib.Path(r"C:\Users\Edward Carroll\AppData\Local\Temp\qcqa-test\cases")
+OUT = pathlib.Path(os.environ.get(
+    "QCAA_CASE_DIR",
+    pathlib.Path(os.environ.get("TEMP", ".")) / "qcqa-test" / "cases"))
 OUT.mkdir(parents=True, exist_ok=True)
 
 W40 = ("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "
@@ -53,7 +56,26 @@ doc = Document()
 doc.add_paragraph(" ".join(W40[:10]) + " 3rd 4th 21st")
 save(doc, "case10_ordinals.docx", 10)
 
+# 11. Harvard in-text citation: no comma between author and year.
+doc = Document()
+doc.add_paragraph("The report was published by (World Health Organization 2023, p. 45) last year.")
+save(doc, "case11_harvard_citation.docx", 7)
+
+# 12. The same sentence in APA 7: comma before the year. Both must exclude.
+doc = Document()
+doc.add_paragraph("The report was published by (World Health Organization, 2023, p. 45) last year.")
+save(doc, "case12_apa_citation.docx", 7)
+
 lines = [f"{name} {count}" for name, count in expected.items()]
-with open(OUT / "expected.txt", "a", encoding="utf-8") as handle:
-    handle.write("\n".join(lines) + "\n")
-print("expected file appended")
+expected_path = OUT / "expected.txt"
+existing = {}
+if expected_path.exists():
+    for line in expected_path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            existing[parts[0]] = parts[1]
+existing.update(expected)
+expected_path.write_text(
+    "\n".join(f"{name} {count}" for name, count in sorted(existing.items())) + "\n",
+    encoding="utf-8")
+print("expected file updated")

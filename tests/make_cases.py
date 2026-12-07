@@ -3,11 +3,14 @@
 Each case targets one failure mode found in the audit. The expected number is
 the QCAA-adjusted count that a correct build must return.
 """
+import os
 import pathlib
 
 from docx import Document
 
-OUT = pathlib.Path(r"C:\Users\Edward Carroll\AppData\Local\Temp\qcqa-test\cases")
+OUT = pathlib.Path(os.environ.get(
+    "QCAA_CASE_DIR",
+    pathlib.Path(os.environ.get("TEMP", ".")) / "qcqa-test" / "cases"))
 OUT.mkdir(parents=True, exist_ok=True)
 
 W40 = ("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "

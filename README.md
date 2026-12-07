@@ -28,9 +28,10 @@ troubleshooting, are in [dist/README.txt](dist/README.txt).
   units and chemical formulas.
 - Excludes title pages, contents pages, abstracts, captions and other visual
   element labels, raw data in tables, numbers/symbols/equations, bibliographies,
-  appendices, page numbers and in-text citations.
+  appendices, page numbers and in-text citations in APA 7 or Harvard form.
 - Shows the document's own stated word count beside the detected one, Word's
-  standard count, and a "worst case" count that adds back the arguable items.
+  standard count, the page total, and a "worst case" count that adds back the
+  arguable items.
 - Produces highlighted, deleted-log, combined and excess-word copies for
   moderation or appeals.
 
@@ -78,7 +79,7 @@ Close Word first — every step needs the template unloaded.
 4. Tag and push:
 
    ```powershell
-   git tag v1.3.1
+   git tag v1.4
    git push origin main --tags
    ```
 
@@ -125,5 +126,7 @@ ribbon tab) and repacks the file. Copy the result over
 To build *and* verify a release zip in one step, use `scripts\release.ps1`
 instead — see [Releasing a new version](#releasing-a-new-version).
 
-Tests: `python tests\lint_bas.py` for style, `tests\run_cases.ps1` for the ten
-regression cases.
+Tests: `python tests\lint_bas.py` for style. `python tests\make_cases.py`
+then `python tests\make_cases2.py` generates twelve regression cases (including
+APA 7 and Harvard citations), and `tests\run_cases.ps1` runs them in Word.
+`scripts\release.ps1` runs the suite before it packages anything.

@@ -1,2 +1,10 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Keep source and scripts on CRLF: Word's VBA editor and cmd.exe both expect it.
+*.bas text eol=crlf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.dotm binary
+*.docx binary
+*.zip binary

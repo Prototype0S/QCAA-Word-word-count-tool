@@ -121,20 +121,24 @@ HOW THE BORDERLINE CASES ARE DECIDED
   equation and is not counted. H₂O and CO₂ still count once each.
 - Footnote: counted unless it looks like a reference entry (author, year,
   Retrieval, doi, a URL).
-- In-text citation: any parenthetical or narrative APA 7 form, including
-  (Smith, 2020), (Smith & Jones, 2020, p. 4), (Smith et al., 2020),
-  (Smith, 2019, 2020), (Smith, 2020; Jones, 2021), (Exposure Draft, n.d.),
-  a web page title used as the author, and "According to the ... Report
-  (n.d.), ...". Prose such as "(the study began in 2015 and ended in 2019)"
-  and "(Figure 2, 2021)" is not treated as a citation.
+- In-text citation: any parenthetical or narrative author-date form in APA 7
+  or Harvard, including (Smith, 2020), (Smith 2020), (Smith & Jones, 2020,
+  p. 4), (Smith and Jones 2020), (Smith et al., 2020), (Smith, 2019, 2020),
+  (Smith, 2020; Jones, 2021), (Exposure Draft, n.d.), a web page title used as
+  the author, and "According to the ... Report (n.d.), ...". Prose such as
+  "(the study began in 2015 and ended in 2019)" and "(Figure 2, 2021)" is not
+  treated as a citation.
 - Words joined by a slash or a hyphen count once: little/no, and/or, km/h,
   H2O, in-school. This is how Word's own count reads them.
+- Pages: the Word page total is reported next to the word count. It includes
+  title, contents and reference pages, so subtract those yourself when a task
+  limits the evidence pages.
 
 LIMITS
 - These rules are heuristics. Always spot-check with output option 1 before
   relying on a number.
-- Output copies do not apply exclusions inside footnotes and endnotes: the
-  count includes them, the copies do not highlight or delete them.
+- Output copies highlight excluded footnote and endnote text but do not delete
+  it: removing note text can remove the reference mark as well.
 - Endnotes use the same code path as footnotes but are less tested.
 - If tracked changes are displayed, inserted text is counted and deleted text
   is not.
