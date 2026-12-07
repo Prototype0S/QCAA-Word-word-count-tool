@@ -1,4 +1,4 @@
 {
-  "version": "1.4",
-  "notes": "Harvard in-text citations are excluded alongside APA 7, the page count is reported, verification copies now match the count on notes and equation-heavy text, and several false-positive/false-negative section rules are fixed."
+  "version": "1.5",
+  "notes": "Heavily optimised to improve performance"
 }
