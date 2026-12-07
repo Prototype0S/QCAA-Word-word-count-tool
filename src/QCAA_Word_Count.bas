@@ -69,6 +69,42 @@ Public QCAA_SilentLimit As Long
 Public QCAARangeCapacity As Long
 Public QCAA_JudgementWords As Long
 
+' One operation at a time. DoEvents lets Word pump messages while the macro
+' runs, so a second ribbon click used to start a nested run and reset the
+' global exclusion ranges underneath the first one. The flag blocks that.
+Private QCAA_Busy As Boolean
+Private QCAA_OldDisplayAlerts As Long
+Private QCAA_AlertsSaved As Boolean
+
+Private Sub QCAA_BeginOperation()
+    QCAA_Busy = True
+    QCAA_OldDisplayAlerts = Application.DisplayAlerts
+    QCAA_AlertsSaved = True
+    Application.DisplayAlerts = wdAlertsNone
+End Sub
+
+Private Sub QCAA_EndOperation()
+    If QCAA_AlertsSaved Then
+        On Error Resume Next
+        Application.DisplayAlerts = QCAA_OldDisplayAlerts
+        Err.Clear
+        On Error GoTo 0
+        QCAA_AlertsSaved = False
+    End If
+    QCAA_Busy = False
+End Sub
+
+Private Function QCAA_OperationBusy(ByVal actionName As String) As Boolean
+    If Not QCAA_Busy Then
+        QCAA_OperationBusy = False
+        Exit Function
+    End If
+    QCAA_Say "The QCAA Word Count Tool is already running." & vbCrLf & vbCrLf & _
+             "Please wait for the current operation to finish, then try " & actionName & " again.", _
+             vbInformation, "QCAA Word Count Tool"
+    QCAA_OperationBusy = True
+End Function
+
 ' ============================================================
 ' PUBLIC MACRO
 ' ============================================================
@@ -106,6 +142,9 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
                  vbInformation, "QCAA Word Count Tool"
         Exit Sub
     End If
+    If QCAA_OperationBusy("counting") Then Exit Sub
+    QCAA_BeginOperation
+    On Error GoTo ErrorHandler
     Application.ScreenUpdating = False
     Application.StatusBar = "QCAA Word Count Tool: building exclusion ranges..."
     QCAA_BuildExclusions doc
@@ -150,15 +189,20 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
              "4 = Excess-word highlight copy only" & vbCrLf & vbCrLf & _
              "Enter 1, 2, 3 or 4."
     If presetChoice <> "" Then
-        QCAA_ExecuteOutput presetChoice, doc, qcaaCount
-        Exit Sub
+        QCAA_ExecuteOutput presetChoice, doc, qcaaCount, True
+        GoTo CleanExit
     End If
     choice = InputBox(prompt, "QCAA Word Count Tool")
-    QCAA_ExecuteOutput Trim$(CStr(choice)), doc, qcaaCount
+    QCAA_ExecuteOutput Trim$(CStr(choice)), doc, qcaaCount, True
+CleanExit:
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    QCAA_EndOperation
     Exit Sub
 ErrorHandler:
     Application.StatusBar = False
     Application.ScreenUpdating = True
+    QCAA_EndOperation
     ' ATTRIBUTION LINE 2 of 2 - the same credit, shown if the tool fails.
     QCAA_Say "QCAA Word Count Tool stopped unexpectedly." & vbCrLf & vbCrLf & _
            "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & _
@@ -235,19 +279,20 @@ Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount A
     QCAA_CountMessage = msg
 End Function
 
-Public Sub QCAA_ExecuteOutput(ByVal choice As String, ByVal doc As Document, ByVal qcaaCount As Long)
+Public Sub QCAA_ExecuteOutput(ByVal choice As String, ByVal doc As Document, ByVal qcaaCount As Long, _
+                              Optional ByVal reuseRanges As Boolean = False)
     choice = Trim$(choice)
     If choice = "" Then Exit Sub
     Select Case choice
         Case "1"
-            QCAA_CreateHighlightedCopy doc, qcaaCount
+            QCAA_CreateHighlightedCopy doc, qcaaCount, reuseRanges
         Case "2"
             QCAA_CreateDeletedCopyWithLog doc, qcaaCount, True
         Case "3"
             QCAA_CreateCombinedCopy doc, qcaaCount
         Case "4"
             QCAA_WordLimit = QCAA_AskWordLimit()
-            QCAA_CreateExcessWordCopy doc, qcaaCount
+            QCAA_CreateExcessWordCopy doc, qcaaCount, reuseRanges
         Case Else
             QCAA_Say "No output was generated. Please run the macro again and enter 1, 2, 3 or 4, or press Cancel for count only.", _
                     vbExclamation, "QCAA Word Count Tool"
@@ -259,7 +304,8 @@ Public Sub QCAA_Say(ByVal text As String, ByVal buttons As Long, ByVal title As 
     MsgBox text, buttons, title
 End Sub
 
-Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long)
+Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long, _
+                                      Optional ByVal reuseRanges As Boolean = False)
     Dim copyDoc As Document
     Dim rangeCount As Long
     Dim citationFieldCount As Long
@@ -268,9 +314,14 @@ Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal origi
     Application.ScreenUpdating = False
     Application.StatusBar = "QCAA Word Count Tool: creating highlighted copy..."
     Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_InvalidateParagraphCache
     QCAA_ClearExistingHighlighting copyDoc
     copyDoc.Activate
-    QCAA_BuildExclusions copyDoc
+    ' The count already built these ranges. A formatted copy preserves every
+    ' character offset, so rebuild only when the copy length differs.
+    If Not (reuseRanges And QCAARangeCount > 0 And copyDoc.Content.End = originalDoc.Content.End) Then
+        QCAA_BuildExclusions copyDoc
+    End If
     rangeCount = QCAARangeCount
     QCAA_ApplyExclusionHighlights copyDoc
     citationFieldCount = QCAA_HighlightCitationFieldsDirectly(copyDoc)
@@ -649,16 +700,20 @@ CleanFail:
     On Error GoTo 0
 End Sub
 
-Public Sub QCAA_CreateExcessWordCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long)
+Public Sub QCAA_CreateExcessWordCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long, _
+                                     Optional ByVal reuseRanges As Boolean = False)
     Dim copyDoc As Document
     Dim overLimitCount As Long
     On Error GoTo ErrorHandler
     Application.ScreenUpdating = False
     Application.StatusBar = "QCAA Word Count Tool: creating excess-word copy..."
     Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_InvalidateParagraphCache
     QCAA_ClearExistingHighlighting copyDoc
     copyDoc.Activate
-    QCAA_BuildExclusions copyDoc
+    If Not (reuseRanges And QCAARangeCount > 0 And copyDoc.Content.End = originalDoc.Content.End) Then
+        QCAA_BuildExclusions copyDoc
+    End If
     overLimitCount = 0
     If originalQcaaCount > QCAA_WordLimit Then
         overLimitCount = QCAA_HighlightIncludedWordsAfterLimit(copyDoc, QCAA_WordLimit)
@@ -705,9 +760,9 @@ Public Function QCAA_HighlightIncludedWordsAfterLimit(ByVal doc As Document, ByV
             Application.StatusBar = "QCAA Word Count Tool: highlighting excess words in paragraph " & paraCounter & "..."
             DoEvents
         End If
-        paraText = QCAA_CountText(para.Range.text)
-        If regex.Test(paraText) Then
-            Set matches = regex.Execute(paraText)
+        paraText = QCAA_CountText(QCAA_ParaRaw(para))
+        Set matches = regex.Execute(paraText)
+        If matches.count > 0 Then
             equationHeavy = QCAA_ParagraphIsEquationHeavy(paraText)
             For Each m In matches
                 tokenStart = para.Range.Start + m.FirstIndex
@@ -749,14 +804,33 @@ Public Function QCAA_HighlightNoteWordsAfterLimit(ByVal doc As Document, ByVal w
     Dim words As Object
     Dim cites As Object
     Dim links As Object
+    Dim wordMatches As Object
+    Dim citeMatches As Object
+    Dim linkMatches As Object
     Dim m As Object
-    Dim c As Object
-    Dim l As Object
-    Dim inside As Boolean
     Dim skipped As Boolean
     Dim rng As Range
     Dim highlighted As Long
-    storyTypes = Array(wdFootnotesStory, wdEndnotesStory)
+    Dim tokenStart As Long
+    Dim tokenEnd As Long
+    Dim strikeStarts() As Long
+    Dim strikeEnds() As Long
+    Dim strikeCount As Long
+    Dim hiddenStarts() As Long
+    Dim hiddenEnds() As Long
+    Dim hiddenCount As Long
+    ' Build the list from the note counts. Relying on StoryRanges(wdEndnotesStory)
+    ' being Nothing can process a phantom story when the document has only
+    ' footnotes, which double-counted note words in the excess copy.
+    If doc.Footnotes.Count > 0 And doc.Endnotes.Count > 0 Then
+        storyTypes = Array(wdFootnotesStory, wdEndnotesStory)
+    ElseIf doc.Footnotes.Count > 0 Then
+        storyTypes = Array(wdFootnotesStory)
+    ElseIf doc.Endnotes.Count > 0 Then
+        storyTypes = Array(wdEndnotesStory)
+    Else
+        Exit Function
+    End If
     Set words = QCAA_Regex(QCAA_WordPattern)
     Set cites = QCAA_RegexCase(QCAA_CitationPatternCombined())
     Set links = QCAA_Regex("(https?://|www\.)[^\s<>]+")
@@ -770,33 +844,25 @@ Public Function QCAA_HighlightNoteWordsAfterLimit(ByVal doc As Document, ByVal w
                 skipped = (para.Range.Font.StrikeThrough = True) Or (para.Range.Font.Hidden = True)
                 paraText = QCAA_CountText(para.Range.text)
                 If Len(paraText) > 0 And Not skipped Then
+                    ' A story-level Find does not always reach footnote text.
+                    QCAA_CollectFormatSpans para.Range, strikeStarts, strikeEnds, strikeCount, _
+                                            hiddenStarts, hiddenEnds, hiddenCount
                     If Not QCAA_NoteLooksBibliographic(paraText) Then
-                        If words.Test(paraText) Then
-                            For Each m In words.Execute(paraText)
-                                inside = False
-                                If cites.Test(paraText) Then
-                                    For Each c In cites.Execute(paraText)
-                                        If m.FirstIndex < c.FirstIndex + c.Length And m.FirstIndex + m.Length > c.FirstIndex Then
-                                            inside = True
-                                            Exit For
-                                        End If
-                                    Next c
-                                End If
-                                If Not inside And links.Test(paraText) Then
-                                    For Each l In links.Execute(paraText)
-                                        If m.FirstIndex < l.FirstIndex + l.Length And m.FirstIndex + m.Length > l.FirstIndex Then
-                                            inside = True
-                                            Exit For
-                                        End If
-                                    Next l
-                                End If
-                                If Not inside Then
-                                    If Not QCAA_NoteTokenIsHiddenOrStruck(para, m.FirstIndex, m.Length) Then
+                        Set wordMatches = words.Execute(paraText)
+                        If wordMatches.count > 0 Then
+                            Set citeMatches = cites.Execute(paraText)
+                            Set linkMatches = links.Execute(paraText)
+                            For Each m In wordMatches
+                                tokenStart = para.Range.Start + m.FirstIndex
+                                tokenEnd = tokenStart + m.Length
+                                If Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, citeMatches) And _
+                                   Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, linkMatches) Then
+                                    If Not QCAA_TokenCovered(tokenStart, tokenEnd, strikeStarts, strikeEnds, strikeCount) And _
+                                       Not QCAA_TokenCovered(tokenStart, tokenEnd, hiddenStarts, hiddenEnds, hiddenCount) Then
                                         includedCount = includedCount + 1
                                         If includedCount > wordLimit Then
                                             Set rng = para.Range.Duplicate
-                                            rng.SetRange para.Range.Start + m.FirstIndex, _
-                                                         para.Range.Start + m.FirstIndex + m.Length
+                                            rng.SetRange tokenStart, tokenEnd
                                             rng.HighlightColorIndex = wdBrightGreen
                                             highlighted = highlighted + 1
                                         End If
@@ -823,6 +889,14 @@ Public Function QCAA_HighlightTextBoxWordsAfterLimit(ByVal doc As Document, ByVa
     Dim shp As Shape
     Dim i As Long
     Dim highlightedCount As Long
+    On Error Resume Next
+    If doc.Shapes.Count = 0 Then
+        If Err.Number = 0 Then
+            On Error GoTo 0
+            Exit Function
+        End If
+    End If
+    Err.Clear
     On Error Resume Next
     For i = 1 To doc.Shapes.Count
         Err.Clear
@@ -853,6 +927,9 @@ Public Function QCAA_HighlightGroupAfterLimit(ByVal shp As Shape, ByVal wordLimi
             If child.TextFrame.HasText Then
                 highlightedCount = highlightedCount + QCAA_HighlightTextRunAfterLimit(child.TextFrame.TextRange, wordLimit, includedCount)
             End If
+            If child.Type = msoGroup Then
+                highlightedCount = highlightedCount + QCAA_HighlightGroupAfterLimit(child, wordLimit, includedCount)
+            End If
         End If
         Err.Clear
     Next i
@@ -867,10 +944,10 @@ Public Function QCAA_HighlightTextRunAfterLimit(ByVal textRange As Range, ByVal 
     Dim paraText As String
     Dim words As Object
     Dim urls As Object
+    Dim wordMatches As Object
+    Dim urlMatches As Object
     Dim m As Object
-    Dim u As Object
     Dim rng As Range
-    Dim inside As Boolean
     Dim highlightedCount As Long
     On Error Resume Next
     If textRange Is Nothing Then GoTo SafeExit
@@ -879,18 +956,11 @@ Public Function QCAA_HighlightTextRunAfterLimit(ByVal textRange As Range, ByVal 
     For Each para In textRange.Paragraphs
         paraText = QCAA_CountText(para.Range.text)
         If Not QCAA_TextLooksLikeCitation(paraText) Then
-            If words.Test(paraText) Then
-                For Each m In words.Execute(paraText)
-                    inside = False
-                    If urls.Test(paraText) Then
-                        For Each u In urls.Execute(paraText)
-                            If m.FirstIndex < u.FirstIndex + u.Length And m.FirstIndex + m.Length > u.FirstIndex Then
-                                inside = True
-                                Exit For
-                            End If
-                        Next u
-                    End If
-                    If Not inside Then
+            Set wordMatches = words.Execute(paraText)
+            If wordMatches.count > 0 Then
+                Set urlMatches = urls.Execute(paraText)
+                For Each m In wordMatches
+                    If Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, urlMatches) Then
                         includedCount = includedCount + 1
                         If includedCount > wordLimit Then
                             Set rng = para.Range.Duplicate
@@ -1088,6 +1158,8 @@ Public Sub QCAA_CheckForUpdates()
                  "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
         Exit Sub
     End If
+    If QCAA_OperationBusy("checking for updates") Then Exit Sub
+    QCAA_Busy = True
 
     QCAA_SetBusy True
     ' Ask the latest release first. Its tag is the version and its asset is the
@@ -1104,12 +1176,11 @@ Public Sub QCAA_CheckForUpdates()
             reached = QCAA_HttpGet(QCAA_VersionFileUrl() & "?t=" & Format$(Now, "yyyymmddhhnnss"), body)
         End If
         If Not reached Then
-            QCAA_SetBusy False
             QCAA_Say "Could not reach the update server." & vbCrLf & vbCrLf & _
                      "Check the internet connection, or open the download page in a browser:" & vbCrLf & _
                      QCAA_ReleasesPageUrl() & vbCrLf & vbCrLf & _
                      "Installed version: " & QCAA_TOOL_VERSION, vbExclamation, "Check for updates"
-            Exit Sub
+            GoTo UpdateCleanExit
         End If
         remoteVersion = QCAA_CleanVersion(QCAA_JsonString(body, "version"))
     End If
@@ -1120,7 +1191,7 @@ Public Sub QCAA_CheckForUpdates()
                  "from it." & vbCrLf & vbCrLf & _
                  "Installed version: " & QCAA_TOOL_VERSION & vbCrLf & _
                  "Download page: " & QCAA_ReleasesPageUrl(), vbExclamation, "Check for updates"
-        Exit Sub
+        GoTo UpdateCleanExit
     End If
 
     ' Always the releases page: it is the one address that is right whatever the
@@ -1134,7 +1205,7 @@ Public Sub QCAA_CheckForUpdates()
                    "Latest:     " & remoteVersion & vbCrLf & vbCrLf
         question = question & "Open the download page now?" & vbCrLf & vbCrLf & _
                    "Save your work and close Word before running the installer."
-        If QCAA_Silent Then Exit Sub
+        If QCAA_Silent Then GoTo UpdateCleanExit
         If MsgBox(question, vbYesNo + vbQuestion, "Check for updates") = vbYes Then
             QCAA_OpenUrl downloadUrl
         End If
@@ -1146,6 +1217,9 @@ Public Sub QCAA_CheckForUpdates()
                  "Installed:  " & QCAA_TOOL_VERSION & vbCrLf & _
                  "Published:  " & remoteVersion, vbInformation, "Check for updates"
     End If
+UpdateCleanExit:
+    QCAA_SetBusy False
+    QCAA_Busy = False
 End Sub
 
 ' Reads the first string value for a key in a small flat JSON object.
@@ -1214,53 +1288,48 @@ Public Function QCAA_CleanVersion(ByVal versionText As String) As String
     QCAA_CleanVersion = cleaned
 End Function
 
-' Fetches a URL. Prefers the time-limited server object so a dead proxy cannot
-' freeze Word, then falls back to the WinINet object, which honours whatever
-' proxy the school network has configured.
+' Fetches a URL. Only the server object is used because it is the one that
+' supports setTimeouts; the WinINet object has no timeout and can freeze Word
+' forever on a dead proxy. If no server object is usable, fail fast.
 Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String, _
                              Optional ByVal acceptTypes As String = "") As Boolean
     Dim http As Object
     Dim attempt As Long
 
     body = ""
-    For attempt = 1 To 4
+    For attempt = 1 To 2
         Set http = Nothing
         On Error Resume Next
-        Select Case attempt
-            Case 1
-                Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
-            Case 2
-                Set http = CreateObject("MSXML2.ServerXMLHTTP.3.0")
-            Case 3
-                Set http = CreateObject("MSXML2.XMLHTTP.6.0")
-            Case 4
-                Set http = CreateObject("MSXML2.XMLHTTP")
-        End Select
-        If Err.Number <> 0 Then Err.Clear
-        If Not http Is Nothing Then
-            If attempt <= 2 Then
-                http.setTimeouts 3000, 3000, 3000, 5000
-                If Err.Number <> 0 Then Err.Clear
-            End If
-            http.Open "GET", url, False
+        If attempt = 1 Then
+            Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+        Else
+            Set http = CreateObject("MSXML2.ServerXMLHTTP.3.0")
+        End If
+        If Err.Number = 0 And Not http Is Nothing Then
+            Err.Clear
+            http.setTimeouts 3000, 3000, 3000, 5000
+            ' No timeouts means a dead proxy can hang the call. Skip instead.
             If Err.Number = 0 Then
-                http.setRequestHeader "Cache-Control", "no-cache"
-                http.setRequestHeader "Pragma", "no-cache"
-                If Len(acceptTypes) > 0 Then http.setRequestHeader "Accept", acceptTypes
-                If Len(acceptTypes) > 0 Then http.setRequestHeader "User-Agent", "QCAA-Word-Count-Tool"
-                Err.Clear
-                http.Send
+                http.Open "GET", url, False
                 If Err.Number = 0 Then
-                    If http.Status = 200 Then
-                        body = http.responseText
-                        On Error GoTo 0
-                        QCAA_HttpGet = True
-                        Exit Function
+                    http.setRequestHeader "Cache-Control", "no-cache"
+                    http.setRequestHeader "Pragma", "no-cache"
+                    If Len(acceptTypes) > 0 Then http.setRequestHeader "Accept", acceptTypes
+                    If Len(acceptTypes) > 0 Then http.setRequestHeader "User-Agent", "QCAA-Word-Count-Tool"
+                    Err.Clear
+                    http.Send
+                    If Err.Number = 0 Then
+                        If http.Status = 200 Then
+                            body = http.responseText
+                            On Error GoTo 0
+                            QCAA_HttpGet = True
+                            Exit Function
+                        End If
                     End If
                 End If
             End If
-            Err.Clear
         End If
+        Err.Clear
         On Error GoTo 0
     Next attempt
 End Function
