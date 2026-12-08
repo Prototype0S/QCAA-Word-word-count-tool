@@ -1,4 +1,4 @@
 {
   "version": "2.0",
-  "notes": "Faster counting on long documents. Data and calculation tables are now found by a published 35% rule, so worked calculations are excluded."
+  "notes": "Faster counting on long documents and faster verification copies. Data and calculation tables are now found by a published 35% rule, so worked calculations are excluded."
 }

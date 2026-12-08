@@ -50,6 +50,10 @@ Public Type QCAAExclusionRange
 End Type
 Public QCAARanges() As QCAAExclusionRange
 Public QCAARangeCount As Long
+' Content.End of the document the current ranges were built from. A formatted
+' copy preserves character offsets, so ranges may be reused only when this
+' matches both the original and the copy.
+Public QCAA_RangesDocEnd As Long
 
 Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 
@@ -91,6 +95,14 @@ Private Sub QCAA_EndOperation()
         On Error GoTo 0
         QCAA_AlertsSaved = False
     End If
+    ' The run is over, including any output copies it produced. Drop the
+    ' paragraph and range working sets so a count-only run does not leave a
+    ' copy of the document's text and thousands of ranges in Word's memory.
+    On Error Resume Next
+    QCAA_ResetRanges
+    QCAA_ReleaseCaches
+    Err.Clear
+    On Error GoTo 0
     QCAA_Busy = False
 End Sub
 
@@ -287,7 +299,7 @@ Public Sub QCAA_ExecuteOutput(ByVal choice As String, ByVal doc As Document, ByV
         Case "1"
             QCAA_CreateHighlightedCopy doc, qcaaCount, reuseRanges
         Case "2"
-            QCAA_CreateDeletedCopyWithLog doc, qcaaCount, True
+            QCAA_CreateDeletedCopyWithLog doc, qcaaCount, True, reuseRanges
         Case "3"
             QCAA_CreateCombinedCopy doc, qcaaCount
         Case "4"
@@ -313,21 +325,9 @@ Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal origi
     On Error GoTo ErrorHandler
     Application.ScreenUpdating = False
     Application.StatusBar = "QCAA Word Count Tool: creating highlighted copy..."
-    Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
-    QCAA_InvalidateParagraphCache
-    QCAA_ClearExistingHighlighting copyDoc
-    copyDoc.Activate
-    ' The count already built these ranges. A formatted copy preserves every
-    ' character offset, so rebuild only when the copy length differs.
-    If Not (reuseRanges And QCAARangeCount > 0 And copyDoc.Content.End = originalDoc.Content.End) Then
-        QCAA_BuildExclusions copyDoc
-    End If
-    rangeCount = QCAARangeCount
-    QCAA_ApplyExclusionHighlights copyDoc
-    citationFieldCount = QCAA_HighlightCitationFieldsDirectly(copyDoc)
-    QCAA_HighlightHeadersAndFooters copyDoc
-    noteMarkCount = QCAA_HighlightNoteExclusions(copyDoc)
-    QCAA_InsertHighlightLegend copyDoc, rangeCount, citationFieldCount
+    Set copyDoc = QCAA_PrepareHighlightedCopy(originalDoc, reuseRanges, rangeCount, _
+                                              citationFieldCount, noteMarkCount)
+    If copyDoc Is Nothing Then Exit Sub
     copyDoc.Activate
     Application.StatusBar = False
     Application.ScreenUpdating = True
@@ -339,12 +339,75 @@ Public Sub QCAA_CreateHighlightedCopy(ByVal originalDoc As Document, ByVal origi
            vbInformation, "QCAA Word Count Tool"
     Exit Sub
 ErrorHandler:
+    Dim errorNumber As Long
+    Dim errorText As String
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If Not copyDoc Is Nothing Then copyDoc.Close wdDoNotSaveChanges
     Application.StatusBar = False
     Application.ScreenUpdating = True
+    On Error GoTo 0
     QCAA_Say "Could not create the highlighted copy." & vbCrLf & vbCrLf & _
-           "Error " & Err.Number & ": " & Err.Description, _
+           "Error " & errorNumber & ": " & errorText, _
            vbExclamation, "QCAA Word Count Tool"
 End Sub
+
+Private Function QCAA_CanReuseRanges(ByVal copyDoc As Document, _
+                                     ByVal originalDoc As Document, _
+                                     ByVal reuseRanges As Boolean) As Boolean
+    ' A formatted copy preserves every character offset of the original, but
+    ' Word can append one final paragraph mark, so its Content.End is either
+    ' equal or one greater. The old equality-only test never matched, which
+    ' meant every output copy silently rebuilt the exclusion list.
+    Dim originalEnd As Long
+    Dim copyEnd As Long
+    If Not reuseRanges Then Exit Function
+    If QCAARangeCount = 0 Then Exit Function
+    originalEnd = originalDoc.Content.End
+    copyEnd = copyDoc.Content.End
+    If QCAA_RangesDocEnd <> originalEnd Then Exit Function
+    If copyEnd = originalEnd Or copyEnd = originalEnd + 1 Then
+        QCAA_CanReuseRanges = True
+    End If
+End Function
+
+Private Function QCAA_PrepareHighlightedCopy(ByVal originalDoc As Document, _
+                                             ByVal reuseRanges As Boolean, _
+                                             ByRef rangeCount As Long, _
+                                             ByRef citationFieldCount As Long, _
+                                             ByRef noteMarkCount As Long) As Document
+    ' Builds the highlighted copy without announcing it, so the combined output
+    ' can prepare it first and reuse the original exclusion ranges. Returns
+    ' Nothing on failure, after closing any partial copy.
+    Dim tempDoc As Document
+    On Error GoTo Failed
+    Set tempDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_InvalidateParagraphCache
+    QCAA_ClearExistingHighlighting tempDoc
+    tempDoc.Activate
+    If Not QCAA_CanReuseRanges(tempDoc, originalDoc, reuseRanges) Then
+        QCAA_BuildExclusions tempDoc
+    End If
+    rangeCount = QCAARangeCount
+    QCAA_ApplyExclusionHighlights tempDoc
+    citationFieldCount = QCAA_HighlightCitationFieldsDirectly(tempDoc)
+    QCAA_HighlightHeadersAndFooters tempDoc
+    noteMarkCount = QCAA_HighlightNoteExclusions(tempDoc)
+    QCAA_InsertHighlightLegend tempDoc, rangeCount, citationFieldCount
+    Set QCAA_PrepareHighlightedCopy = tempDoc
+    Exit Function
+Failed:
+    Dim errorNumber As Long
+    Dim errorText As String
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If Not tempDoc Is Nothing Then tempDoc.Close wdDoNotSaveChanges
+    Set QCAA_PrepareHighlightedCopy = Nothing
+    On Error GoTo 0
+    Err.Raise errorNumber, , errorText
+End Function
 
 Public Sub QCAA_ApplyExclusionHighlights(ByVal doc As Document)
     Dim i As Long
@@ -410,7 +473,8 @@ End Sub
 
 Public Function QCAA_CreateDeletedCopyWithLog(ByVal originalDoc As Document, _
                                                ByVal originalQcaaCount As Long, _
-                                               ByVal showMessage As Boolean) As Document
+                                               ByVal showMessage As Boolean, _
+                                               Optional ByVal reuseRanges As Boolean = False) As Document
     Dim copyDoc As Document
     Dim logStart As Long
     Dim cleanCount As Long
@@ -418,9 +482,14 @@ Public Function QCAA_CreateDeletedCopyWithLog(ByVal originalDoc As Document, _
     Application.ScreenUpdating = False
     Application.StatusBar = "QCAA Word Count Tool: creating deleted-exclusions copy..."
     Set copyDoc = QCAA_MakeFormattedCopy(originalDoc)
+    QCAA_InvalidateParagraphCache
     QCAA_ClearExistingHighlighting copyDoc
     copyDoc.Activate
-    QCAA_BuildExclusions copyDoc
+    ' The count already built these ranges on the original. A formatted copy
+    ' preserves every character offset, so rebuild only when the lengths differ.
+    If Not QCAA_CanReuseRanges(copyDoc, originalDoc, reuseRanges) Then
+        QCAA_BuildExclusions copyDoc
+    End If
     logStart = QCAA_CreateDeletionLogPage(copyDoc)
     QCAA_CopyDeletedRangesToLog copyDoc, logStart
     QCAA_CopyHeadersFootersToLog copyDoc
@@ -445,10 +514,17 @@ Public Function QCAA_CreateDeletedCopyWithLog(ByVal originalDoc As Document, _
     Set QCAA_CreateDeletedCopyWithLog = copyDoc
     Exit Function
 ErrorHandler:
+    Dim errorNumber As Long
+    Dim errorText As String
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If Not copyDoc Is Nothing Then copyDoc.Close wdDoNotSaveChanges
     Application.StatusBar = False
     Application.ScreenUpdating = True
+    On Error GoTo 0
     QCAA_Say "Could not create the deleted-exclusions copy." & vbCrLf & vbCrLf & _
-           "Error " & Err.Number & ": " & Err.Description, _
+           "Error " & errorNumber & ": " & errorText, _
            vbExclamation, "QCAA Word Count Tool"
     Set QCAA_CreateDeletedCopyWithLog = Nothing
 End Function
@@ -640,12 +716,28 @@ End Sub
 
 Public Sub QCAA_CreateCombinedCopy(ByVal originalDoc As Document, ByVal originalQcaaCount As Long)
     Dim outputDoc As Document
+    Dim tempDoc As Document
+    Dim rangeCount As Long
+    Dim citationFieldCount As Long
+    Dim noteMarkCount As Long
     On Error GoTo ErrorHandler
-    Set outputDoc = QCAA_CreateDeletedCopyWithLog(originalDoc, originalQcaaCount, False)
-    If outputDoc Is Nothing Then Exit Sub
     Application.ScreenUpdating = False
+    ' Prepare the highlighted copy first so it can reuse the ranges the count
+    ' already built on the original. The deleted copy is made afterwards and
+    ' also reuses them, so a combined output needs one exclusion build, not two.
+    Application.StatusBar = "QCAA Word Count Tool: preparing highlighted copy..."
+    Set tempDoc = QCAA_PrepareHighlightedCopy(originalDoc, True, rangeCount, _
+                                              citationFieldCount, noteMarkCount)
+    If tempDoc Is Nothing Then Exit Sub
+    Set outputDoc = QCAA_CreateDeletedCopyWithLog(originalDoc, originalQcaaCount, False, True)
+    If outputDoc Is Nothing Then
+        On Error Resume Next
+        tempDoc.Close wdDoNotSaveChanges
+        On Error GoTo 0
+        Exit Sub
+    End If
     Application.StatusBar = "QCAA Word Count Tool: appending highlighted copy..."
-    QCAA_AppendHighlightedSection outputDoc, originalDoc
+    QCAA_AppendHighlightedSection outputDoc, tempDoc
     outputDoc.Activate
     Application.StatusBar = False
     Application.ScreenUpdating = True
@@ -655,27 +747,25 @@ Public Sub QCAA_CreateCombinedCopy(ByVal originalDoc As Document, ByVal original
            vbInformation, "QCAA Word Count Tool"
     Exit Sub
 ErrorHandler:
+    Dim errorNumber As Long
+    Dim errorText As String
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If Not tempDoc Is Nothing Then tempDoc.Close wdDoNotSaveChanges
     Application.StatusBar = False
     Application.ScreenUpdating = True
+    On Error GoTo 0
     QCAA_Say "Could not create the combined copy." & vbCrLf & vbCrLf & _
-           "Error " & Err.Number & ": " & Err.Description, _
+           "Error " & errorNumber & ": " & errorText, _
            vbExclamation, "QCAA Word Count Tool"
 End Sub
 
-Public Sub QCAA_AppendHighlightedSection(ByVal outputDoc As Document, ByVal originalDoc As Document)
-    Dim tempDoc As Document
+Public Sub QCAA_AppendHighlightedSection(ByVal outputDoc As Document, ByVal tempDoc As Document)
+    ' Appends an already highlighted copy as section 2. The caller owns tempDoc
+    ' and closes it; this procedure never builds a second copy.
     Dim dest As Range
-    Dim citationFieldCount As Long
     On Error GoTo CleanFail
-    Set tempDoc = QCAA_MakeFormattedCopy(originalDoc)
-    QCAA_ClearExistingHighlighting tempDoc
-    tempDoc.Activate
-    QCAA_BuildExclusions tempDoc
-    QCAA_ApplyExclusionHighlights tempDoc
-    citationFieldCount = QCAA_HighlightCitationFieldsDirectly(tempDoc)
-    QCAA_HighlightHeadersAndFooters tempDoc
-    QCAA_HighlightNoteExclusions tempDoc
-    QCAA_InsertHighlightLegend tempDoc, QCAARangeCount, citationFieldCount
     outputDoc.Activate
     Set dest = outputDoc.Range(outputDoc.Content.End - 1, outputDoc.Content.End - 1)
     dest.InsertBreak Type:=wdSectionBreakNextPage
@@ -690,8 +780,8 @@ Public Sub QCAA_AppendHighlightedSection(ByVal outputDoc As Document, ByVal orig
     ' FormattedText copies body content only: header/footer highlighting and
     ' page setup from the highlighted copy would otherwise be lost.
     QCAA_CopyHeadersToLastSections tempDoc, outputDoc
-    tempDoc.Close SaveChanges:=wdDoNotSaveChanges
     outputDoc.Activate
+    tempDoc.Close SaveChanges:=wdDoNotSaveChanges
     Exit Sub
 CleanFail:
     On Error Resume Next
@@ -711,7 +801,7 @@ Public Sub QCAA_CreateExcessWordCopy(ByVal originalDoc As Document, ByVal origin
     QCAA_InvalidateParagraphCache
     QCAA_ClearExistingHighlighting copyDoc
     copyDoc.Activate
-    If Not (reuseRanges And QCAARangeCount > 0 And copyDoc.Content.End = originalDoc.Content.End) Then
+    If Not QCAA_CanReuseRanges(copyDoc, originalDoc, reuseRanges) Then
         QCAA_BuildExclusions copyDoc
     End If
     overLimitCount = 0
@@ -728,10 +818,17 @@ Public Sub QCAA_CreateExcessWordCopy(ByVal originalDoc As Document, ByVal origin
            vbInformation, "QCAA Word Count Tool"
     Exit Sub
 ErrorHandler:
+    Dim errorNumber As Long
+    Dim errorText As String
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If Not copyDoc Is Nothing Then copyDoc.Close wdDoNotSaveChanges
     Application.StatusBar = False
     Application.ScreenUpdating = True
+    On Error GoTo 0
     QCAA_Say "Could not create the excess-word copy." & vbCrLf & vbCrLf & _
-           "Error " & Err.Number & ": " & Err.Description, _
+           "Error " & errorNumber & ": " & errorText, _
            vbExclamation, "QCAA Word Count Tool"
 End Sub
 
@@ -978,10 +1075,21 @@ End Function
 
 Public Function QCAA_MakeFormattedCopy(ByVal sourceDoc As Document) As Document
     Dim newDoc As Document
+    On Error GoTo Failed
     Set newDoc = Documents.Add
     newDoc.Range.FormattedText = sourceDoc.Range.FormattedText
     QCAA_CopyHeadersFooters sourceDoc, newDoc
     Set QCAA_MakeFormattedCopy = newDoc
+    Exit Function
+Failed:
+    Dim errorNumber As Long
+    Dim errorText As String
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If Not newDoc Is Nothing Then newDoc.Close wdDoNotSaveChanges
+    On Error GoTo 0
+    Err.Raise errorNumber, , errorText
 End Function
 
 Public Sub QCAA_ClearExistingHighlighting(ByVal doc As Document)

@@ -535,16 +535,34 @@ Public Sub QCAA_BuildExclusions(ByVal doc As Document)
     Application.StatusBar = "QCAA Word Count Tool: sorting exclusion ranges..."
     QCAA_SortRanges
     QCAA_MergeRanges
+    ' Remember which document these offsets describe. Output copies may reuse the
+    ' ranges only when their own Content.End matches this value.
+    QCAA_RangesDocEnd = doc.Content.End
+    ' The major-range index is only needed while exclusions are being added.
+    ' Keeping it after the merge would retain a second copy of every section
+    ' boundary for the rest of the run.
+    QCAA_MajorCount = 0
+    QCAA_MajorCapacity = 0
+    Erase QCAA_MajorStarts
+    Erase QCAA_MajorEnds
 End Sub
 
 Public Sub QCAA_ResetRanges()
     QCAARangeCount = 0
     QCAARangeCapacity = 0
+    QCAA_RangesDocEnd = 0
     Erase QCAARanges
     QCAA_MajorCount = 0
     QCAA_MajorCapacity = 0
     Erase QCAA_MajorStarts
     Erase QCAA_MajorEnds
+End Sub
+
+Public Sub QCAA_ReleaseCaches()
+    ' Drops the per-run paragraph text and TOC style caches. Called when the
+    ' operation ends so a finished count leaves no document text behind.
+    Set QCAA_ParaCache = Nothing
+    Set QCAA_TocStyleNames = Nothing
 End Sub
 
 Public Sub QCAA_AddRange(ByVal startPos As Long, _
@@ -603,36 +621,39 @@ Public Sub QCAA_SortRanges()
 End Sub
 
 Public Sub QCAA_MergeRanges()
-    Dim merged() As QCAAExclusionRange
-    Dim mergedCount As Long
+    ' Compacts merged ranges in place. The source is sorted and the write
+    ' position never overtakes the read position, so no second array is needed.
+    Dim writeIndex As Long
     Dim i As Long
     If QCAARangeCount = 0 Then Exit Sub
-    ' Allocate once: the old ReDim Preserve inside the loop copied the whole
-    ' array on every merge, which is quadratic on long documents.
-    ReDim merged(1 To QCAARangeCount)
-    mergedCount = 1
-    merged(1) = QCAARanges(1)
+    writeIndex = 1
     For i = 2 To QCAARangeCount
         ' Strict overlap only. Treating touching ranges as overlapping let a
         ' symbol range at the end of a caption stretch the merged Major range
         ' into the next paragraph.
-        If QCAARanges(i).startPos < merged(mergedCount).endPos Then
-            If QCAARanges(i).endPos > merged(mergedCount).endPos Then
-                merged(mergedCount).endPos = QCAARanges(i).endPos
+        If QCAARanges(i).startPos < QCAARanges(writeIndex).endPos Then
+            If QCAARanges(i).endPos > QCAARanges(writeIndex).endPos Then
+                QCAARanges(writeIndex).endPos = QCAARanges(i).endPos
             End If
-            merged(mergedCount).category = QCAA_CombineCategory(merged(mergedCount).category, QCAARanges(i).category)
-            If InStr(1, merged(mergedCount).reason, QCAARanges(i).reason, vbTextCompare) = 0 Then
-                merged(mergedCount).reason = merged(mergedCount).reason & "; " & QCAARanges(i).reason
+            QCAARanges(writeIndex).category = QCAA_CombineCategory(QCAARanges(writeIndex).category, QCAARanges(i).category)
+            If InStr(1, QCAARanges(writeIndex).reason, QCAARanges(i).reason, vbTextCompare) = 0 Then
+                QCAARanges(writeIndex).reason = QCAARanges(writeIndex).reason & "; " & QCAARanges(i).reason
             End If
         Else
-            mergedCount = mergedCount + 1
-            merged(mergedCount) = QCAARanges(i)
+            writeIndex = writeIndex + 1
+            QCAARanges(writeIndex) = QCAARanges(i)
         End If
     Next i
-    Erase QCAARanges
-    QCAARangeCount = mergedCount
-    QCAARangeCapacity = mergedCount
-    QCAARanges = merged
+    If writeIndex < QCAARangeCount Then
+        ' Clear the abandoned tail before shrinking, so its strings can be freed.
+        For i = writeIndex + 1 To QCAARangeCount
+            QCAARanges(i).reason = ""
+            QCAARanges(i).category = ""
+        Next i
+        ReDim Preserve QCAARanges(1 To writeIndex)
+    End If
+    QCAARangeCount = writeIndex
+    QCAARangeCapacity = writeIndex
 End Sub
 
 Public Function QCAA_CombineCategory(ByVal a As String, ByVal b As String) As String
@@ -3295,7 +3316,9 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     Dim numberCells As Long
     Dim totalCells As Long
     Dim tableText As String
+    Dim digitRegex As Object
     On Error Resume Next
+    Set digitRegex = QCAA_Regex("\d")
     ' Six cells are required, so a smaller table cannot qualify.
     totalCells = tbl.Range.Cells.Count
     If Err.Number = 0 Then
@@ -3309,7 +3332,7 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     ' cell-by-cell walk for text-only tables.
     tableText = tbl.Range.text
     If Err.Number = 0 Then
-        If Not QCAA_Regex("\d").Test(tableText) Then
+        If Not digitRegex.Test(tableText) Then
             On Error GoTo 0
             Exit Function
         End If
@@ -3322,7 +3345,7 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
         If Err.Number = 0 Then
             If Len(Trim$(cellText)) > 0 Then
                 nonEmpty = nonEmpty + 1
-                If QCAA_Regex("\d").Test(cellText) Then numberCells = numberCells + 1
+                If digitRegex.Test(cellText) Then numberCells = numberCells + 1
             End If
         Else
             Err.Clear
