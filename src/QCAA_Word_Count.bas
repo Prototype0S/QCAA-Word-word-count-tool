@@ -855,17 +855,16 @@ Public Function QCAA_HighlightNoteWordsAfterLimit(ByVal doc As Document, ByVal w
                             For Each m In wordMatches
                                 tokenStart = para.Range.Start + m.FirstIndex
                                 tokenEnd = tokenStart + m.Length
-                                If Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, citeMatches) And _
-                                   Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, linkMatches) Then
-                                    If Not QCAA_TokenCovered(tokenStart, tokenEnd, strikeStarts, strikeEnds, strikeCount) And _
-                                       Not QCAA_TokenCovered(tokenStart, tokenEnd, hiddenStarts, hiddenEnds, hiddenCount) Then
-                                        includedCount = includedCount + 1
-                                        If includedCount > wordLimit Then
-                                            Set rng = para.Range.Duplicate
-                                            rng.SetRange tokenStart, tokenEnd
-                                            rng.HighlightColorIndex = wdBrightGreen
-                                            highlighted = highlighted + 1
-                                        End If
+                                If QCAA_NoteTokenIsCounted(m.FirstIndex, m.Length, tokenStart, tokenEnd, _
+                                                           citeMatches, linkMatches, _
+                                                           strikeStarts, strikeEnds, strikeCount, _
+                                                           hiddenStarts, hiddenEnds, hiddenCount) Then
+                                    includedCount = includedCount + 1
+                                    If includedCount > wordLimit Then
+                                        Set rng = para.Range.Duplicate
+                                        rng.SetRange tokenStart, tokenEnd
+                                        rng.HighlightColorIndex = wdBrightGreen
+                                        highlighted = highlighted + 1
                                     End If
                                 End If
                             Next m
@@ -1160,6 +1159,9 @@ Public Sub QCAA_CheckForUpdates()
     End If
     If QCAA_OperationBusy("checking for updates") Then Exit Sub
     QCAA_Busy = True
+    ' Without this, an unexpected error left QCAA_Busy True and every later
+    ' count or update refused to run until Word was restarted.
+    On Error GoTo UpdateError
 
     QCAA_SetBusy True
     ' Ask the latest release first. Its tag is the version and its asset is the
@@ -1220,6 +1222,15 @@ Public Sub QCAA_CheckForUpdates()
 UpdateCleanExit:
     QCAA_SetBusy False
     QCAA_Busy = False
+    Exit Sub
+UpdateError:
+    QCAA_SetBusy False
+    QCAA_Busy = False
+    QCAA_Say "The update check stopped unexpectedly." & vbCrLf & vbCrLf & _
+             "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & _
+             "Installed version: " & QCAA_TOOL_VERSION & vbCrLf & _
+             "Download page: " & QCAA_ReleasesPageUrl(), _
+             vbExclamation, "Check for updates"
 End Sub
 
 ' Reads the first string value for a key in a small flat JSON object.

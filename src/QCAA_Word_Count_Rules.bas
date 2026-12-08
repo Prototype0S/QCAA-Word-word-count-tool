@@ -470,6 +470,29 @@ Public Function QCAA_MatchOverlaps(ByVal firstIndex As Long, ByVal length As Lon
     Next x
 End Function
 
+Public Function QCAA_NoteTokenIsCounted(ByVal firstIndexZeroBased As Long, _
+                                        ByVal length As Long, _
+                                        ByVal tokenStart As Long, _
+                                        ByVal tokenEnd As Long, _
+                                        ByVal citeMatches As Object, _
+                                        ByVal linkMatches As Object, _
+                                        ByRef strikeStarts() As Long, _
+                                        ByRef strikeEnds() As Long, _
+                                        ByVal strikeCount As Long, _
+                                        ByRef hiddenStarts() As Long, _
+                                        ByRef hiddenEnds() As Long, _
+                                        ByVal hiddenCount As Long) As Boolean
+    ' Citation text, links, struck text and hidden text are not counted inside a
+    ' counted note. One implementation for the notes count and the excess-word
+    ' copy, so the highlight cannot start at a different word from the count.
+    QCAA_NoteTokenIsCounted = False
+    If QCAA_MatchOverlaps(firstIndexZeroBased, length, citeMatches) Then Exit Function
+    If QCAA_MatchOverlaps(firstIndexZeroBased, length, linkMatches) Then Exit Function
+    If QCAA_TokenCovered(tokenStart, tokenEnd, strikeStarts, strikeEnds, strikeCount) Then Exit Function
+    If QCAA_TokenCovered(tokenStart, tokenEnd, hiddenStarts, hiddenEnds, hiddenCount) Then Exit Function
+    QCAA_NoteTokenIsCounted = True
+End Function
+
 Public Sub QCAA_BuildExclusions(ByVal doc As Document)
     QCAA_InitPattern
     QCAA_ResetParagraphCache
@@ -792,6 +815,24 @@ Public Function QCAA_ParagraphIsEquationHeavy(ByVal paraText As String) As Boole
     If otherChars >= letterChars Then QCAA_ParagraphIsEquationHeavy = True
 End Function
 
+Public Function QCAA_TokenSkipReason(ByVal paraText As String, _
+                                     ByVal firstIndexZeroBased As Long, _
+                                     ByVal tok As String, _
+                                     ByVal equationHeavy As Boolean) As String
+    ' The one place that decides a word token is not a word: a single-letter
+    ' variable inside a calculation, an equation variable (x2, R^2), or an
+    ' ordinal suffix ("1st"). The count and the exclusion ranges both read this,
+    ' so a verification copy cannot drop a token the count kept, or the reverse.
+    QCAA_TokenSkipReason = ""
+    If equationHeavy And QCAA_IsSingleLetterVariable(tok) Then
+        QCAA_TokenSkipReason = "Variable in a calculation"
+    ElseIf QCAA_IsMathVariableToken(paraText, firstIndexZeroBased + 1, tok) Then
+        QCAA_TokenSkipReason = "Equation variable"
+    ElseIf QCAA_TokenIsOrdinalSuffix(paraText, firstIndexZeroBased, tok) Then
+        QCAA_TokenSkipReason = "Ordinal suffix"
+    End If
+End Function
+
 Public Function QCAA_TokenIsCounted(ByVal paraText As String, _
                                     ByVal firstIndexZeroBased As Long, _
                                     ByVal tok As String, _
@@ -799,11 +840,7 @@ Public Function QCAA_TokenIsCounted(ByVal paraText As String, _
     ' The three per-token rules that turn a regex word token into a counted
     ' word. One implementation so the count and every verification copy stay
     ' in step.
-    QCAA_TokenIsCounted = False
-    If equationHeavy And QCAA_IsSingleLetterVariable(tok) Then Exit Function
-    If QCAA_IsMathVariableToken(paraText, firstIndexZeroBased + 1, tok) Then Exit Function
-    If QCAA_TokenIsOrdinalSuffix(paraText, firstIndexZeroBased, tok) Then Exit Function
-    QCAA_TokenIsCounted = True
+    QCAA_TokenIsCounted = (QCAA_TokenSkipReason(paraText, firstIndexZeroBased, tok, equationHeavy) = "")
 End Function
 
 
@@ -825,6 +862,7 @@ Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
     Dim pairStart As Long
     Dim equationHeavy As Boolean
     Dim paraCounter As Long
+    Dim skipReason As String
 
     Set mainStory = doc.StoryRanges(wdMainTextStory)
     Set words = QCAA_Regex(QCAA_WordPattern)
@@ -843,12 +881,9 @@ Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
                     Set m = matches(i)
                     tokenStart = pairStart + m.FirstIndex
                     tokenEnd = tokenStart + m.Length
-                    If equationHeavy And QCAA_IsSingleLetterVariable(m.Value) Then
-                        QCAA_AddRange tokenStart, tokenEnd, "Variable in a calculation", "NumberSymbol"
-                    ElseIf QCAA_IsMathVariableToken(paraText, m.FirstIndex + 1, m.Value) Then
-                        QCAA_AddRange tokenStart, tokenEnd, "Equation variable", "NumberSymbol"
-                    ElseIf QCAA_TokenIsOrdinalSuffix(paraText, m.FirstIndex, m.Value) Then
-                        QCAA_AddRange tokenStart, tokenEnd, "Ordinal suffix", "NumberSymbol"
+                    skipReason = QCAA_TokenSkipReason(paraText, m.FirstIndex, m.Value, equationHeavy)
+                    If Len(skipReason) > 0 Then
+                        QCAA_AddRange tokenStart, tokenEnd, skipReason, "NumberSymbol"
                     End If
                 Next i
             End If
@@ -3036,12 +3071,11 @@ Public Function QCAA_CountStoryWords(ByVal doc As Document, ByVal storyType As L
                         For Each m In wordMatches
                             tokenStart = para.Range.Start + m.FirstIndex
                             tokenEnd = tokenStart + m.Length
-                            If Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, citeMatches) And _
-                               Not QCAA_MatchOverlaps(m.FirstIndex, m.Length, linkMatches) Then
-                                If Not QCAA_TokenCovered(tokenStart, tokenEnd, strikeStarts, strikeEnds, strikeCount) And _
-                                   Not QCAA_TokenCovered(tokenStart, tokenEnd, hiddenStarts, hiddenEnds, hiddenCount) Then
-                                    count = count + 1
-                                End If
+                            If QCAA_NoteTokenIsCounted(m.FirstIndex, m.Length, tokenStart, tokenEnd, _
+                                                       citeMatches, linkMatches, _
+                                                       strikeStarts, strikeEnds, strikeCount, _
+                                                       hiddenStarts, hiddenEnds, hiddenCount) Then
+                                count = count + 1
                             End If
                         Next m
                     End If
