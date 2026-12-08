@@ -1,9 +1,10 @@
 Attribute VB_Name = "QCAA_Word_Count_Rules"
 Option Explicit
 Public QCAA_WordPattern As String
-' Share of a table's non-empty cells that must hold a number before the table
-' counts as data. Stated to the user in dist/README.txt and the results popup.
-Public Const QCAA_TABLE_NUMBER_SHARE As Double = 0.35
+' Share of a table's non-empty cells that must be numeric before the table
+' counts as data. A cell is numeric when it holds at least as many numbers as
+' words. Stated to the user in dist/README.txt and the results popup.
+Public Const QCAA_TABLE_NUMBER_SHARE As Double = 0.5
 ' ============================================================
 ' QCAA Word Count Tool - exclusion rules, counting and text helpers
 ' Matched module: QCAA_Word_Count
@@ -3268,8 +3269,8 @@ End Function
 Public Sub QCAA_AddDataTableExclusions(ByVal doc As Document)
     ' QCAA excludes raw or processed data held in tables, and calculations,
     ' while tables that carry information are counted. A table counts as data
-    ' when at least QCAA_TABLE_NUMBER_SHARE of its non-empty cells contain a
-    ' number; the share is published in dist/README.txt. Its words are added to
+    ' when at least QCAA_TABLE_NUMBER_SHARE of its non-empty cells are numeric;
+    ' the share is published in dist/README.txt. Its words are added to
     ' QCAA_JudgementWords so the worst-case count can put them back.
     Dim tbl As Table
     Dim i As Long
@@ -3304,21 +3305,28 @@ End Sub
 
 Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     ' A table is data (raw, processed, or a set of calculations) when at least
-    ' QCAA_TABLE_NUMBER_SHARE of its non-empty cells contain a number. A table
-    ' of words is counted. The share is published in dist/README.txt and in the
-    ' results popup, so a teacher can see why a table was left out.
+    ' QCAA_TABLE_NUMBER_SHARE of its non-empty cells are numeric. A numeric cell
+    ' holds at least as many numbers as words, so "0.5 kg" and "31/8/26" count
+    ' while "4, used extensively in school" stays prose. A table of words is
+    ' counted. The share is published in dist/README.txt and in the results
+    ' popup, so a teacher can see why a table was left out.
     '
-    ' This replaced a 60% rule that only accepted measured values, which counted
-    ' calculation tables such as "Mean | Therefore mean = 159s" in full.
+    ' Counting cells that merely contain a digit failed on word-heavy tables:
+    ' one rating or date in a prose cell made the whole cell look numeric.
     Dim cell As Cell
     Dim cellText As String
     Dim nonEmpty As Long
-    Dim numberCells As Long
+    Dim numericCells As Long
     Dim totalCells As Long
     Dim tableText As String
-    Dim digitRegex As Object
+    Dim numberRegex As Object
+    Dim wordRegex As Object
+    Dim cellNumbers As Long
+    Dim cellWords As Long
     On Error Resume Next
-    Set digitRegex = QCAA_Regex("\d")
+    Set numberRegex = QCAA_Regex("([<>=+\-]?\s*\d+(,\d{3})*(\.\d+)?)(\s*[xX]\s*10\s*[+\-]?\s*\d+)?%?")
+    QCAA_InitPattern
+    Set wordRegex = QCAA_Regex(QCAA_WordPattern)
     ' Six cells are required, so a smaller table cannot qualify.
     totalCells = tbl.Range.Cells.Count
     If Err.Number = 0 Then
@@ -3332,7 +3340,7 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     ' cell-by-cell walk for text-only tables.
     tableText = tbl.Range.text
     If Err.Number = 0 Then
-        If Not digitRegex.Test(tableText) Then
+        If Not numberRegex.Test(tableText) Then
             On Error GoTo 0
             Exit Function
         End If
@@ -3345,7 +3353,11 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
         If Err.Number = 0 Then
             If Len(Trim$(cellText)) > 0 Then
                 nonEmpty = nonEmpty + 1
-                If digitRegex.Test(cellText) Then numberCells = numberCells + 1
+                cellNumbers = numberRegex.Execute(cellText).Count
+                cellWords = wordRegex.Execute(cellText).Count
+                If cellNumbers > 0 And cellNumbers >= cellWords Then
+                    numericCells = numericCells + 1
+                End If
             End If
         Else
             Err.Clear
@@ -3353,5 +3365,5 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     Next cell
     On Error GoTo 0
     If nonEmpty < 6 Then Exit Function
-    If numberCells / nonEmpty >= QCAA_TABLE_NUMBER_SHARE Then QCAA_IsRawDataTable = True
+    If numericCells / nonEmpty >= QCAA_TABLE_NUMBER_SHARE Then QCAA_IsRawDataTable = True
 End Function

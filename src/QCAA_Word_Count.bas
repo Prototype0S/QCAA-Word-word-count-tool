@@ -268,7 +268,7 @@ Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount A
           "- mathematical operators, Greek-letter symbols and symbol-only items" & vbCrLf & _
           "- equation objects" & vbCrLf & _
           "- table and figure captions" & vbCrLf & _
-          "- data and calculation tables (35% or more cells with a number)" & vbCrLf & _
+          "- data and calculation tables (50% or more cells are mostly numbers)" & vbCrLf & _
           "- live Word citation fields" & vbCrLf & _
           "- table of contents paragraphs" & vbCrLf & _
           "- typed in-text citations such as (Smith, 2020)" & vbCrLf & _

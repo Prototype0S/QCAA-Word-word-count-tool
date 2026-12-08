@@ -101,10 +101,11 @@ HOW THE BORDERLINE CASES ARE DECIDED
   break, a short block of title-page lines (Word count, Date, Prepared by,
   Name, Subject, Class, ...) that ends before the first real paragraph. A
   document that opens with a heading or plain body text is left alone.
-- Data or calculation table: at least 35% of its non-empty cells contain a
-  number ("26", "0.5 kg", "25.4 C", "= 159s"). That covers raw data, processed
-  results and worked calculations. A table of words is counted, and a table
-  with fewer than six cells is always counted.
+- Data or calculation table: at least 50% of its non-empty cells are mostly
+  numbers rather than words ("26", "0.5 kg", "25.4 C", "31/8/26"). That covers
+  raw data, processed results and worked calculations, while a word-heavy table
+  with a rating or a date in each row is counted. A table of words is counted,
+  and a table with fewer than six cells is always counted.
 - Caption: a short line that starts with Figure/Table/Chart/Map/etc. and a
   number, plus a separator or a short label-only line. A sentence such as
   "Table 2 shows the mean rate." is counted as body text, and a line in a
