@@ -27,8 +27,9 @@ troubleshooting, are in [dist/README.txt](dist/README.txt).
 - Counts body text, headings, tables, quotations, footnotes, abbreviations,
   units and chemical formulas.
 - Excludes title pages, contents pages, abstracts, captions and other visual
-  element labels, raw data in tables, numbers/symbols/equations, bibliographies,
-  appendices, page numbers and in-text citations in APA 7 or Harvard form.
+  element labels, raw data in tables, calculation tables, numbers/symbols/
+  equations, bibliographies, appendices, page numbers and in-text citations in
+  APA 7 or Harvard form.
 - Shows the document's own stated word count beside the detected one, Word's
   standard count, the page total, and a "worst case" count that adds back the
   arguable items.

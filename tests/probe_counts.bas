@@ -28,7 +28,7 @@ Public Sub QCAA_ProbeDump(ByVal outPath As String)
             "tables=" & doc.Tables.Count & vbCrLf & _
             "standard=" & doc.ComputeStatistics(0, True) & vbCrLf & _
             "paras=" & doc.StoryRanges(wdMainTextStory).Paragraphs.Count & vbCrLf
-    lines = lines & "selfcheck=" & QCAA_IsNumericCellText("0.5") & "/" & QCAA_IsLetterChar("5") & vbCrLf
+    lines = lines & "selfcheck=" & QCAA_Regex("\d").Test("0.5") & "/" & QCAA_IsLetterChar("5") & vbCrLf
     For Each tbl In doc.Tables
         t = t + 1
         cells = 0
@@ -39,9 +39,9 @@ Public Sub QCAA_ProbeDump(ByVal outPath As String)
             cellText = Trim$(Replace(Replace(cel.Range.text, Chr(7), ""), Chr(13), ""))
             If shown < 3 Then
                 shown = shown + 1
-                lines = lines & "sample len=" & Len(cellText) & " num=" & QCAA_IsNumericCellText(cellText) & " [" & Left$(cellText, 16) & "]" & vbCrLf
+                lines = lines & "sample len=" & Len(cellText) & " num=" & QCAA_Regex("\d").Test(cellText) & " [" & Left$(cellText, 16) & "]" & vbCrLf
             End If
-            If QCAA_IsNumericCellText(cellText) Then numericCells = numericCells + 1
+            If QCAA_Regex("\d").Test(cellText) Then numericCells = numericCells + 1
         Next cel
         lines = lines & "table" & t & " cells=" & cells & " numeric=" & numericCells & _
                 " raw=" & QCAA_IsRawDataTable(tbl) & vbCrLf

@@ -21,8 +21,8 @@ Option Explicit
 ' units and chemical formulas.
 '
 ' QCAA exclusions: title pages, contents pages, abstract, visual elements
-' (captions, by-lines, banners, call-outs), raw/processed data in tables and
-' figures, numbers/symbols/equations/calculations, bibliography, appendices,
+' (captions, by-lines, banners, call-outs), data and calculation tables,
+' numbers/symbols/equations/calculations, bibliography, appendices,
 ' page numbers and in-text citations.
 '
 ' Design:
@@ -239,7 +239,7 @@ Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount A
         msg = msg & "Standard Word count: not available for this document" & vbCrLf
     End If
     msg = msg & _
-          "Worst case (also counts captions, raw-data tables and web links): " & worstCase & vbCrLf & _
+          "Worst case (also counts captions, data tables and web links): " & worstCase & vbCrLf & _
           "Included: body " & QCAA_BodyWords & " | tables " & QCAA_TableWords & " | notes " & QCAA_NoteWordsCount & " | text boxes " & QCAA_TextBoxWordsCount & vbCrLf & _
           "Excluded words: sections/captions/links " & QCAA_ExclMajorWords & " | equation/ordinal tokens " & QCAA_ExclNumberWords & " | citations " & QCAA_ExclCitationWords & vbCrLf
     If pageCount >= 0 Then
@@ -256,7 +256,7 @@ Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount A
           "- mathematical operators, Greek-letter symbols and symbol-only items" & vbCrLf & _
           "- equation objects" & vbCrLf & _
           "- table and figure captions" & vbCrLf & _
-          "- raw and processed data tables" & vbCrLf & _
+          "- data and calculation tables (35% or more cells with a number)" & vbCrLf & _
           "- live Word citation fields" & vbCrLf & _
           "- table of contents paragraphs" & vbCrLf & _
           "- typed in-text citations such as (Smith, 2020)" & vbCrLf & _
@@ -393,7 +393,7 @@ End Sub
 Public Sub QCAA_InsertHighlightLegend(ByVal doc As Document, ByVal rangeCount As Long, ByVal citationFieldCount As Long)
     Dim intro As String
     intro = "Highlighted exclusion copy" & vbCrLf & _
-            "Yellow = citations, equations, captions, contents, abstract, references, bibliography or appendices" & vbCrLf & _
+            "Yellow = citations, equations, captions, contents, abstract, references, bibliography, appendices or data tables" & vbCrLf & _
             "Turquoise = excluded numbers and symbols, including equation variables (x2, pr2, R^2) and ordinal suffixes" & vbCrLf & _
             "Pink = excluded headers and footers" & vbCrLf & _
             "Footnotes and endnotes: bibliographic notes, citations and links are highlighted in yellow" & vbCrLf & _

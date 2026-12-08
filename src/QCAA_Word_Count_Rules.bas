@@ -1,6 +1,9 @@
 Attribute VB_Name = "QCAA_Word_Count_Rules"
 Option Explicit
 Public QCAA_WordPattern As String
+' Share of a table's non-empty cells that must hold a number before the table
+' counts as data. Stated to the user in dist/README.txt and the results popup.
+Public Const QCAA_TABLE_NUMBER_SHARE As Double = 0.35
 ' ============================================================
 ' QCAA Word Count Tool - exclusion rules, counting and text helpers
 ' Matched module: QCAA_Word_Count
@@ -3239,12 +3242,13 @@ Public Function QCAA_TitlePageMetadataPattern() As String
 End Function
 
 ' ============================================================
-' RAW AND PROCESSED DATA TABLES
+' DATA AND CALCULATION TABLES
 ' ============================================================
 Public Sub QCAA_AddDataTableExclusions(ByVal doc As Document)
-    ' QCAA excludes raw or processed data held in tables, while tables that
-    ' carry information are counted. A table counts as data only when most of
-    ' its non-empty cells are numbers. Its words are added to
+    ' QCAA excludes raw or processed data held in tables, and calculations,
+    ' while tables that carry information are counted. A table counts as data
+    ' when at least QCAA_TABLE_NUMBER_SHARE of its non-empty cells contain a
+    ' number; the share is published in dist/README.txt. Its words are added to
     ' QCAA_JudgementWords so the worst-case count can put them back.
     Dim tbl As Table
     Dim i As Long
@@ -3267,7 +3271,7 @@ Public Sub QCAA_AddDataTableExclusions(ByVal doc As Document)
                             QCAA_JudgementWords = QCAA_JudgementWords + _
                                 QCAA_PatternWordCount(Replace(tbl.Range.text, Chr(7), " "))
                         End If
-                        QCAA_AddRange tbl.Range.Start, tbl.Range.End, "Raw/processed data table", "Major"
+                        QCAA_AddRange tbl.Range.Start, tbl.Range.End, "Data or calculation table", "Major"
                     End If
                 End If
             End If
@@ -3278,16 +3282,21 @@ Public Sub QCAA_AddDataTableExclusions(ByVal doc As Document)
 End Sub
 
 Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
-    ' Merged cells make Rows and Columns unreliable, so cell contents are
-    ' walked directly.
+    ' A table is data (raw, processed, or a set of calculations) when at least
+    ' QCAA_TABLE_NUMBER_SHARE of its non-empty cells contain a number. A table
+    ' of words is counted. The share is published in dist/README.txt and in the
+    ' results popup, so a teacher can see why a table was left out.
+    '
+    ' This replaced a 60% rule that only accepted measured values, which counted
+    ' calculation tables such as "Mean | Therefore mean = 159s" in full.
     Dim cell As Cell
     Dim cellText As String
     Dim nonEmpty As Long
-    Dim numericCells As Long
+    Dim numberCells As Long
     Dim totalCells As Long
     Dim tableText As String
     On Error Resume Next
-    ' Six non-empty cells are required, so a smaller table cannot qualify.
+    ' Six cells are required, so a smaller table cannot qualify.
     totalCells = tbl.Range.Cells.Count
     If Err.Number = 0 Then
         If totalCells < 6 Then
@@ -3296,8 +3305,8 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
         End If
     End If
     Err.Clear
-    ' A table without any digit cannot be raw data. One text read avoids a
-    ' cell-by-cell walk for text-only tables; numeric tables still proceed.
+    ' A table without any digit cannot be data. One text read avoids a
+    ' cell-by-cell walk for text-only tables.
     tableText = tbl.Range.text
     If Err.Number = 0 Then
         If Not QCAA_Regex("\d").Test(tableText) Then
@@ -3309,11 +3318,11 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     On Error Resume Next
     For Each cell In tbl.Range.Cells
         Err.Clear
-        cellText = Trim$(Replace(Replace(cell.Range.text, Chr(7), ""), Chr(13), ""))
+        cellText = Replace(Replace(cell.Range.text, Chr(7), ""), Chr(13), "")
         If Err.Number = 0 Then
-            If Len(cellText) > 0 Then
+            If Len(Trim$(cellText)) > 0 Then
                 nonEmpty = nonEmpty + 1
-                If QCAA_IsNumericCellText(cellText) Then numericCells = numericCells + 1
+                If QCAA_Regex("\d").Test(cellText) Then numberCells = numberCells + 1
             End If
         Else
             Err.Clear
@@ -3321,31 +3330,5 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     Next cell
     On Error GoTo 0
     If nonEmpty < 6 Then Exit Function
-    If numericCells < 6 Then Exit Function
-    If numericCells / nonEmpty >= 0.6 Then QCAA_IsRawDataTable = True
-End Function
-
-Public Function QCAA_IsNumericCellText(ByVal txt As String) As Boolean
-    ' True when the cell holds a measured value rather than words: "0.00364",
-    ' "26", "7%", "0.5 kg", "25.4 cm", "2 m/s". A letter run longer than two
-    ' characters is a word, so "Sample", "Total" and "Average" stop a table
-    ' being read as raw data. Cells with units used to be rejected, which left
-    ' data tables in the count.
-    Dim i As Long
-    Dim ch As String
-    Dim hasDigit As Boolean
-    Dim letterRun As Long
-    For i = 1 To Len(txt)
-        ch = Mid$(txt, i, 1)
-        If ch >= "0" And ch <= "9" Then
-            hasDigit = True
-            letterRun = 0
-        ElseIf QCAA_IsLetterChar(ch) Then
-            letterRun = letterRun + 1
-            If letterRun > 2 Then Exit Function
-        Else
-            letterRun = 0
-        End If
-    Next i
-    QCAA_IsNumericCellText = hasDigit
+    If numberCells / nonEmpty >= QCAA_TABLE_NUMBER_SHARE Then QCAA_IsRawDataTable = True
 End Function

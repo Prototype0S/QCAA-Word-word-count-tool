@@ -83,25 +83,28 @@ Run the same .bat with the argument rollback to put that version back,
 for example if a new version misbehaves.
 
 WHAT IS COUNTED
-- Body text, headings, table and figure text that is not raw data, quotations,
-  footnotes and endnotes (unless the note is a bibliographic entry), text boxes
-  in the body, abbreviations, units and chemical formulas (H2O and H2O with a
-  subscript both count once).
+- Body text, headings, table and figure text that is not data or calculations,
+  quotations, footnotes and endnotes (unless the note is a bibliographic
+  entry), text boxes in the body, abbreviations, units and chemical formulas
+  (H2O and H2O with a subscript both count once).
 
 WHAT IS NOT COUNTED
 - Title pages, contents pages and lists of figures or tables, the abstract,
   captions, source lines and by-lines, headers/footers and page numbers,
   numbers and symbols, equations and calculation lines, raw or processed data
-  tables, live and typed in-text citations, web links and email addresses,
-  reference lists and bibliographies, appendices and annexes.
+  tables and calculation tables, live and typed in-text citations, web links
+  and email addresses, reference lists and bibliographies, appendices and
+  annexes.
 
 HOW THE BORDERLINE CASES ARE DECIDED
 - Title page: a manual page break at the top, or, when there is no page
   break, a short block of title-page lines (Word count, Date, Prepared by,
   Name, Subject, Class, ...) that ends before the first real paragraph. A
   document that opens with a heading or plain body text is left alone.
-- Raw data table: at least 60% of its non-empty cells hold measured values
-  ("26", "0.5 kg", "25.4 C"). A table of words is counted.
+- Data or calculation table: at least 35% of its non-empty cells contain a
+  number ("26", "0.5 kg", "25.4 C", "= 159s"). That covers raw data, processed
+  results and worked calculations. A table of words is counted, and a table
+  with fewer than six cells is always counted.
 - Caption: a short line that starts with Figure/Table/Chart/Map/etc. and a
   number, plus a separator or a short label-only line. A sentence such as
   "Table 2 shows the mean rate." is counted as body text, and a line in a
