@@ -38,7 +38,7 @@ else rebuild the template.
 In `src/QCAA_Word_Count.bas`:
 
 ```vba
-Public Const QCAA_TOOL_VERSION As String = "1.5"
+Public Const QCAA_TOOL_VERSION As String = "2.0"
 Public Const QCAA_UPDATE_OWNER As String = "<your-github-username>"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -51,7 +51,7 @@ Then in `version.json` at the repository root:
 
 ```json
 {
-  "version": "1.5",
+  "version": "2.0",
   "url": "https://github.com/<owner>/QCAA-Word-word-count-tool/releases/latest",
   "notes": ""
 }
@@ -84,7 +84,7 @@ that makes teachers either update forever or never be told at all.
 ## 5. Create the release
 
 - Releases > Draft a new release.
-- Tag `v1.5`, title "1.5", short notes (these can also go in `version.json`
+- Tag `v2.0`, title "2.0", short notes (these can also go in `version.json`
   under `notes`; they are shown in the update message).
 - Attach `QCAA Word Count Tool.zip` as the release asset.
 - Publish. `releases/latest` now points at it.
@@ -100,7 +100,7 @@ that makes teachers either update forever or never be told at all.
    wrong version, verifies the template inside the zip, and writes
    `release-manifest.json`.
 6. Commit `dist\` and `release-manifest.json`.
-7. `git tag v1.5` then `git push origin main --tags`. The tag starts
+7. `git tag v2.0` then `git push origin main --tags`. The tag starts
    `.github/workflows/release.yml`, which packages `dist\`, checks the tag
    against the compiled number, `version.json` and the manifest, and publishes
    the release with the zip attached.

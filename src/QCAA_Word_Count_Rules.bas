@@ -34,6 +34,13 @@ Private QCAA_MajorCapacity As Long
 ' so the cache does not add a Scripting.Runtime dependency on locked-down PCs.
 Private QCAA_ParaCache As Collection
 
+' Localised names of the nine built-in TOC styles, read from the document once.
+' Testing para.Range.Style against each wdStyleTOCn constant costs about four
+' milliseconds per paragraph, on every paragraph, even when the document has no
+' TOC at all - the single slowest step of a long count. Style names are unique,
+' so testing the name against this list is equivalent.
+Private QCAA_TocStyleNames As Collection
+
 Public Function QCAA_Regex(ByVal pattern As String) As Object
     ' One RegExp per pattern. Creating these inside paragraph loops was the
     ' main reason long documents took minutes.
@@ -65,6 +72,7 @@ End Function
 ' ============================================================
 Private Sub QCAA_ResetParagraphCache()
     Set QCAA_ParaCache = New Collection
+    Set QCAA_TocStyleNames = Nothing
 End Sub
 
 Public Sub QCAA_InvalidateParagraphCache()
@@ -239,30 +247,70 @@ End Function
 Public Function QCAA_ParaIsTOCStyle(ByVal para As Paragraph) As Boolean
     Dim key As String
     Dim value As String
+    Dim styleName As String
     key = "toc" & CStr(para.Range.Start)
     If QCAA_ParaCacheGet(key, value) Then
         QCAA_ParaIsTOCStyle = (value = "1")
         Exit Function
     End If
-    ' Check the localised name first: the nine built-in comparisons are
-    ' expensive and almost every paragraph is not a TOC style.
-    If Left$(QCAA_ParaStyleName(para), 3) = "toc" Then
+    styleName = QCAA_ParaStyleName(para)
+    ' English Word names these "toc 1".."toc 9", so the prefix catches them
+    ' without any style lookup. Other languages are covered by the name list.
+    If Left$(styleName, 3) = "toc" Then
         QCAA_ParaIsTOCStyle = True
+    ElseIf Len(styleName) = 0 Then
+        ' Range.Style comes back as Nothing on a couple of paragraphs (seen on
+        ' the first entry of a TOC field and the paragraph after the field).
+        ' Comparing that Nothing to a wdStyleTOCn constant evaluated True, so
+        ' those paragraphs were treated as contents. Kept so counts do not move.
+        QCAA_ParaIsTOCStyle = QCAA_ParaStyleIsNothing(para)
     Else
+        If QCAA_TocStyleNames Is Nothing Then QCAA_CacheTocStyleNames para
         On Error Resume Next
-        If para.Range.Style = wdStyleTOC1 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC2 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC3 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC4 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC5 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC6 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC7 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC8 Then QCAA_ParaIsTOCStyle = True
-        If para.Range.Style = wdStyleTOC9 Then QCAA_ParaIsTOCStyle = True
+        value = QCAA_TocStyleNames(styleName)
+        QCAA_ParaIsTOCStyle = (Err.Number = 0)
         Err.Clear
         On Error GoTo 0
     End If
     QCAA_ParaCachePut key, IIf(QCAA_ParaIsTOCStyle, "1", "0")
+End Function
+
+Private Sub QCAA_CacheTocStyleNames(ByVal para As Paragraph)
+    ' The nine built-in constants are the only reliable way to find these
+    ' styles in a non-English Word, so ask for each one once and keep the name.
+    Dim constants As Variant
+    Dim i As Long
+    Dim styleObject As Style
+    Set QCAA_TocStyleNames = New Collection
+    constants = Array(wdStyleTOC1, wdStyleTOC2, wdStyleTOC3, wdStyleTOC4, wdStyleTOC5, _
+                      wdStyleTOC6, wdStyleTOC7, wdStyleTOC8, wdStyleTOC9)
+    On Error Resume Next
+    For i = LBound(constants) To UBound(constants)
+        Set styleObject = para.Range.Document.Styles(constants(i))
+        If Err.Number = 0 Then
+            QCAA_TocStyleNames.Add LCase$(styleObject.NameLocal), LCase$(styleObject.NameLocal)
+        End If
+        Err.Clear
+    Next i
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
+Private Function QCAA_ParaStyleIsNothing(ByVal para As Paragraph) As Boolean
+    ' Only asked when the style name came back empty, so the extra property read
+    ' costs nothing on the paragraphs that carry a readable style.
+    Dim key As String
+    Dim value As String
+    key = "n" & CStr(para.Range.Start)
+    If QCAA_ParaCacheGet(key, value) Then
+        QCAA_ParaStyleIsNothing = (value = "1")
+        Exit Function
+    End If
+    On Error Resume Next
+    QCAA_ParaStyleIsNothing = (para.Range.Style Is Nothing)
+    Err.Clear
+    On Error GoTo 0
+    QCAA_ParaCachePut key, IIf(QCAA_ParaStyleIsNothing, "1", "0")
 End Function
 
 Public Function QCAA_ParaIsHeadingStyle(ByVal para As Paragraph) As Boolean
@@ -1137,8 +1185,18 @@ Public Function QCAA_TextLooksLikeCitation(ByVal txt As String) As Boolean
 End Function
 
 Public Function QCAA_ParagraphContainsFields(ByVal para As Paragraph) As Boolean
+    ' Counted once per paragraph per build: four separate exclusion passes ask
+    ' this question, and each para.Range.Fields.count costs about 0.8 ms.
+    Dim key As String
+    Dim value As String
+    key = "f" & CStr(para.Range.Start)
+    If QCAA_ParaCacheGet(key, value) Then
+        QCAA_ParagraphContainsFields = (value = "1")
+        Exit Function
+    End If
     On Error GoTo SafeExit
     QCAA_ParagraphContainsFields = (para.Range.Fields.count > 0)
+    QCAA_ParaCachePut key, IIf(QCAA_ParagraphContainsFields, "1", "0")
     Exit Function
 SafeExit:
     QCAA_ParagraphContainsFields = False
@@ -1447,7 +1505,7 @@ Public Function QCAA_GetContentsParagraphRanges(ByVal doc As Document) As Collec
                 blockStart = para.Range.Start
                 checkedInBlock = 0
                 ranges.Add doc.Range(para.Range.Start, para.Range.End)
-            ElseIf Len(QCAA_ParaRaw(para)) <= 300 Then
+            ElseIf QCAA_MayBeContentsHeading(para) Then
                 ' Contents headings are short; a long body paragraph cannot be
                 ' one, so skip the normalisation and regex work for it.
                 cleanText = QCAA_ParaHeading(para)
@@ -1472,6 +1530,18 @@ Public Function QCAA_IsContentsHeading(ByVal cleanText As String) As Boolean
             Exit Function
     End Select
     QCAA_IsContentsHeading = False
+End Function
+
+Private Function QCAA_MayBeContentsHeading(ByVal para As Paragraph) As Boolean
+    ' Every heading QCAA_IsContentsHeading accepts contains one of these words,
+    ' and normalising a heading cannot invent letters, so this is a safe filter.
+    ' It avoids three regex calls per paragraph on the whole document.
+    Dim rawText As String
+    rawText = QCAA_ParaRaw(para)
+    If Len(rawText) > 300 Then Exit Function
+    QCAA_MayBeContentsHeading = (InStr(1, rawText, "content", vbTextCompare) > 0) Or _
+                                (InStr(1, rawText, "figure", vbTextCompare) > 0) Or _
+                                (InStr(1, rawText, "table", vbTextCompare) > 0)
 End Function
 
 Public Function QCAA_IsTOCStyleParagraph(ByVal para As Paragraph) As Boolean

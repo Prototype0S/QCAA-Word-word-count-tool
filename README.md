@@ -47,7 +47,7 @@ version exists. Nothing is installed automatically.
 The check asks GitHub for the **latest published release** and reads its tag.
 The number and the download are therefore created by the same action and cannot
 disagree: a teacher can never be told about a version that is not yet
-downloadable. Tags must be plain versions (`v1.5`); an older-style tag such as
+downloadable. Tags must be plain versions (`v2.0`); an older-style tag such as
 `Mythos6.7` does not read as a number, and the check then falls back to
 `version.json`, which is kept only for that reason.
 
@@ -79,7 +79,7 @@ Close Word first — every step needs the template unloaded.
 4. Tag and push:
 
    ```powershell
-   git tag v1.5
+   git tag v2.0
    git push origin main --tags
    ```
 

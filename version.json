@@ -1,4 +1,4 @@
 {
-  "version": "1.5",
-  "notes": "Heavily optimised to improve performance"
+  "version": "2.0",
+  "notes": "Heavily optimised to improve performance; counted results are unchanged"
 }
