@@ -1,4 +1,4 @@
 {
-  "version": "2.0",
-  "notes": "Faster counting on long documents and faster verification copies. Data and calculation tables are now found by a published 50% rule, and only cells that are mostly numbers count, so word-heavy tables with ratings or dates are counted."
+  "version": "2.1",
+  "notes": "Word counting and verification copies are around four times faster on long documents (about 18 seconds down to 4 seconds on a 135,000-word response), with identical counts."
 }
