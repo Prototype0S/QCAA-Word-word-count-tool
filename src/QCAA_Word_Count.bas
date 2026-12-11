@@ -61,7 +61,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "2.1"
+Public Const QCAA_TOOL_VERSION As String = "2.2"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -139,6 +139,8 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
     Dim msg As String
     Dim choice As Variant
     Dim prompt As String
+    Dim errNumber As Long
+    Dim errDescription As String
     On Error GoTo ErrorHandler
     If Application.Documents.Count = 0 Then
         QCAA_Say "Open the document you want to count, then run the tool again.", _
@@ -212,12 +214,15 @@ CleanExit:
     QCAA_EndOperation
     Exit Sub
 ErrorHandler:
+    ' QCAA_EndOperation clears Err, so capture the real error before it runs.
+    errNumber = Err.Number
+    errDescription = Err.Description
     Application.StatusBar = False
     Application.ScreenUpdating = True
     QCAA_EndOperation
     ' ATTRIBUTION LINE 2 of 2 - the same credit, shown if the tool fails.
     QCAA_Say "QCAA Word Count Tool stopped unexpectedly." & vbCrLf & vbCrLf & _
-           "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & _
+           "Error " & errNumber & ": " & errDescription & vbCrLf & vbCrLf & _
            "Made by Edward Carroll and DeepSeek AI", _
            vbExclamation, "QCAA Word Count Tool"
 End Sub
@@ -1258,6 +1263,8 @@ Public Sub QCAA_CheckForUpdates()
     Dim downloadUrl As String
     Dim question As String
     Dim comparison As Long
+    Dim errNumber As Long
+    Dim errDescription As String
 
     If QCAA_UPDATE_OWNER = "REPLACE_OWNER" Or QCAA_UPDATE_REPO = "REPLACE_REPO" Then
         QCAA_Say "This copy of the QCAA Word Count Tool is not pointed at a download site yet, " & _
@@ -1332,10 +1339,13 @@ UpdateCleanExit:
     QCAA_Busy = False
     Exit Sub
 UpdateError:
+    ' QCAA_SetBusy clears Err, so capture the real error first.
+    errNumber = Err.Number
+    errDescription = Err.Description
     QCAA_SetBusy False
     QCAA_Busy = False
     QCAA_Say "The update check stopped unexpectedly." & vbCrLf & vbCrLf & _
-             "Error " & Err.Number & ": " & Err.Description & vbCrLf & vbCrLf & _
+             "Error " & errNumber & ": " & errDescription & vbCrLf & vbCrLf & _
              "Installed version: " & QCAA_TOOL_VERSION & vbCrLf & _
              "Download page: " & QCAA_ReleasesPageUrl(), _
              vbExclamation, "Check for updates"

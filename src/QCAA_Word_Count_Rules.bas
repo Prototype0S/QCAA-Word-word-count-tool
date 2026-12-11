@@ -2850,11 +2850,14 @@ Public Function QCAA_TextHasCitationCue(ByVal txt As String) As Boolean
                     Exit Do
                 End If
             Loop
-            If i <= n And (AscW(Mid$(txt, i, 1)) = 100 Or AscW(Mid$(txt, i, 1)) = 68) Then
-                If i < n Then
-                    If Mid$(txt, i + 1, 1) = "." Then
-                        QCAA_TextHasCitationCue = True
-                        Exit Function
+            If i <= n Then
+                code = AscW(Mid$(txt, i, 1))
+                If code = 100 Or code = 68 Then
+                    If i < n Then
+                        If Mid$(txt, i + 1, 1) = "." Then
+                            QCAA_TextHasCitationCue = True
+                            Exit Function
+                        End If
                     End If
                 End If
             End If

@@ -1,4 +1,4 @@
 {
-  "version": "2.1",
-  "notes": "Word counting and verification copies are around four times faster on long documents (about 18 seconds down to 4 seconds on a 135,000-word response), with identical counts."
+  "version": "2.2",
+  "notes": "Fixes a crash (reported as \"Error 0\") on documents where a citation cue ended at a paragraph break, and shows the real error number if anything else fails. Counting remains around four times faster on long documents."
 }
