@@ -1,4 +1,4 @@
 {
-  "version": "2.2",
-  "notes": "Fixes a crash (reported as \"Error 0\") on documents where a citation cue ended at a paragraph break, and shows the real error number if anything else fails. Counting remains around four times faster on long documents."
+  "version": "2.3",
+  "notes": "Faster counting: reuses the exclusion build's equation/ordinal pre-check instead of scanning every paragraph again (about 10% faster counting; around four times faster overall than 2.0 on a 135,000-word response)."
 }

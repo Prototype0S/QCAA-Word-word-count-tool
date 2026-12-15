@@ -1026,7 +1026,7 @@ Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
         End If
         If QCAA_ScanRangeIndex < pIdx Then QCAA_ScanRangeIndex = pIdx
 
-        If (Not hasExcl) And (Not QCAA_ParagraphMayHaveSkippedToken(paraText)) Then
+        If (Not hasExcl) And (Not QCAA_ParaMayHaveSkippedToken(para, paraText)) Then
             ' Fastest path: no exclusion range reaches this paragraph and no
             ' token can be an equation/ordinal exclusion, so every word counts.
             QCAA_TokenizeWords paraText, tokenStarts, tokenLens, tokenTotal, True
@@ -1280,6 +1280,20 @@ Public Function QCAA_TokenIsCounted(ByVal paraText As String, _
 End Function
 
 
+Public Function QCAA_ParaMayHaveSkippedToken(ByVal para As Paragraph, ByVal paraText As String) As Boolean
+    ' The exclusion build already asks this of every paragraph; caching the
+    ' answer lets the count reuse it instead of scanning the text again.
+    Dim key As String
+    Dim value As String
+    key = "ms" & CStr(QCAA_ParaStart(para))
+    If QCAA_ParaCacheGet(key, value) Then
+        QCAA_ParaMayHaveSkippedToken = (value = "1")
+        Exit Function
+    End If
+    QCAA_ParaMayHaveSkippedToken = QCAA_ParagraphMayHaveSkippedToken(paraText)
+    QCAA_ParaCachePut key, IIf(QCAA_ParaMayHaveSkippedToken, "1", "0")
+End Function
+
 Public Function QCAA_ParagraphMayHaveSkippedToken(ByVal paraText As String) As Boolean
     ' Cheap prefilter for QCAA_AddEquationVariableExclusions. A token can only
     ' be skipped there when it is a calculation variable (the paragraph holds an
@@ -1361,7 +1375,7 @@ Public Sub QCAA_AddEquationVariableExclusions(ByVal doc As Document)
         Err.Clear
         paraText = QCAA_ParaCountText(para)
         If Err.Number = 0 And Len(paraText) > 0 Then
-            If QCAA_ParagraphMayHaveSkippedToken(paraText) Then
+            If QCAA_ParaMayHaveSkippedToken(para, paraText) Then
                 paraStart = QCAA_ParaStart(para)
                 QCAA_TokenizeWords paraText, tokenStarts, tokenLens, tokenTotal
                 If tokenTotal > 0 Then
