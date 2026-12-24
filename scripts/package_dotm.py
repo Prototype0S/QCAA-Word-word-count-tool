@@ -12,7 +12,12 @@ outdir.mkdir(parents=True, exist_ok=True)
 
 # Extract the freshly saved template
 with zipfile.ZipFile(dotm) as z:
-    z.extractall(work, filter="data")
+    root = work.resolve()
+    for info in z.infolist():
+        target = (work / info.filename).resolve()
+        if root not in target.parents and target != root:
+            raise SystemExit(f"unsafe archive member: {info.filename}")
+    z.extractall(work)
 
 customui = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui">
