@@ -1,4 +1,4 @@
 {
-  "version": "2.3",
-  "notes": "Faster counting: reuses the exclusion build's equation/ordinal pre-check instead of scanning every paragraph again (about 10% faster counting; around four times faster overall than 2.0 on a 135,000-word response)."
+  "version": "3.0",
+  "notes": "Security and QCAA rule pass: HTTPS-only GitHub update checks, validated browser launch, no raw Shell command; evidence-only page count excluding title/contents/abstract/reference/appendix-only and blank pages; text boxes anchored in excluded sections are skipped; small and nested data tables are classified; appendix headings such as 'Appendices A and B' are recognised; faster tokenizing and range indexing."
 }

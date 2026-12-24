@@ -54,6 +54,12 @@ Public Sub QCAA_ProbeDump(ByVal outPath As String)
         End If
     Next para
     lines = lines & "footnotes=" & doc.Footnotes.Count & " endnotes=" & doc.Endnotes.Count & vbCrLf
+    Dim totalPages As Long
+    totalPages = doc.ComputeStatistics(wdStatisticPages, True)
+    lines = lines & "wordpages=" & totalPages & " evidpages=" & QCAA_EvidencePageCount(doc, totalPages) & vbCrLf
+    lines = lines & "urlvalid=" & QCAA_IsUpdateUrl(QCAA_LatestReleaseApiUrl()) & "/" & _
+            QCAA_IsUpdateUrl("file:///C:/Windows/System32/cmd.exe") & vbCrLf
+    lines = lines & "json=" & QCAA_JsonString("{""other"": ""tag_name"", ""tag_name"": ""v2.3""}", "tag_name") & vbCrLf
     lines = lines & "noteWords=" & QCAA_CountNoteWords(doc) & vbCrLf
     On Error Resume Next
     For Each para In doc.StoryRanges(wdFootnotesStory).Paragraphs

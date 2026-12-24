@@ -2,7 +2,8 @@ param(
     [string]$DocPath = (Join-Path $PSScriptRoot 'bench.docx'),
     [int]$Repeats = 1,
     [string]$OutFile = 'result.txt',
-    [string]$ModuleDir = 'src'
+    [string]$ModuleDir = 'src',
+    [string]$Profile = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -19,9 +20,14 @@ try {
     }
     $null = $document.VBProject.VBComponents.Import((Join-Path $src 'QCAA_Word_Count.bas'))
     $null = $document.VBProject.VBComponents.Import((Join-Path $src 'QCAA_Word_Count_Rules.bas'))
-    $null = $document.VBProject.VBComponents.Import((Join-Path $PSScriptRoot 'bench_run.bas'))
     [string]$outRef = (Join-Path $PSScriptRoot $OutFile)
-    $app.Run('QCAA_Bench', [ref]$outRef, [ref]$Repeats)
+    if ($Profile -ne '') {
+        $null = $document.VBProject.VBComponents.Import((Join-Path $PSScriptRoot $Profile))
+        $app.Run('QCAA_ProfileBuild', [ref]$outRef)
+    } else {
+        $null = $document.VBProject.VBComponents.Import((Join-Path $PSScriptRoot 'bench_run.bas'))
+        $app.Run('QCAA_Bench', [ref]$outRef, [ref]$Repeats)
+    }
     $document.Close(0)
 }
 finally {

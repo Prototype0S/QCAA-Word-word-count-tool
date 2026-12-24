@@ -30,8 +30,13 @@ jobs:
 
       - name: Tag matches the version compiled into the template
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = '${{ github.ref_name }}' -replace '^v', ''
+          if ($env:TAG -notmatch '^v[0-9]+(\.[0-9]+)*$') {
+              throw "Tag '$env:TAG' is not a plain version tag."
+          }
+          $tag = $env:TAG -replace '^v', ''
           $found = Select-String -Path src/QCAA_Word_Count.bas -Pattern 'Public Const QCAA_TOOL_VERSION As String = "([^"]*)"'
           if (-not $found) { throw 'QCAA_TOOL_VERSION not found in the module.' }
           $version = $found.Matches[0].Groups[1].Value
@@ -45,12 +50,14 @@ jobs:
 
       - name: Committed template is the one that was verified
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           if (-not (Test-Path release-manifest.json)) {
               throw 'release-manifest.json is missing. Run scripts\release.ps1.'
           }
           $manifest = Get-Content release-manifest.json -Raw | ConvertFrom-Json
-          $tagVersion = '${{ github.ref_name }}' -replace '^v', ''
+          $tagVersion = $env:TAG -replace '^v', ''
           if ($manifest.version -ne $tagVersion) {
               throw "release-manifest.json is for $($manifest.version), not $tagVersion."
           }
@@ -85,7 +92,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = '${{ github.ref_name }}'
-          gh release create $tag '_build/release/QCAA Word Count Tool.zip' --title $tag --generate-notes
-          Write-Host "published $tag"
+          gh release create $env:TAG '_build/release/QCAA Word Count Tool.zip' --title $env:TAG --generate-notes
+          Write-Host "published $env:TAG"

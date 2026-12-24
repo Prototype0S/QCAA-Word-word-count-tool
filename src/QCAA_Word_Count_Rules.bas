@@ -263,9 +263,14 @@ End Sub
 
 Private Function QCAA_ParaCacheGet(ByVal key As String, ByRef value As String) As Boolean
     If QCAA_ParaCache Is Nothing Then QCAA_ResetParagraphCache
-    On Error Resume Next
+    ' On hit, no error state is touched; millions of cache reads make
+    ' On Error Resume Next / Err.Clear measurably expensive.
+    On Error GoTo Miss
     value = QCAA_ParaCache(key)
-    QCAA_ParaCacheGet = (Err.Number = 0)
+    QCAA_ParaCacheGet = True
+    Exit Function
+Miss:
+    value = ""
     Err.Clear
     On Error GoTo 0
 End Function
@@ -786,7 +791,12 @@ Public Sub QCAA_AddRange(ByVal startPos As Long, _
     If endPos <= startPos Then Exit Sub
     QCAARangeCount = QCAARangeCount + 1
     If QCAARangeCount > QCAARangeCapacity Then
-        QCAARangeCapacity = QCAARangeCount + 500
+        If QCAARangeCapacity < 64 Then
+            QCAARangeCapacity = 64
+        Else
+            QCAARangeCapacity = QCAARangeCapacity * 2
+        End If
+        If QCAARangeCapacity < QCAARangeCount Then QCAARangeCapacity = QCAARangeCount
         ReDim Preserve QCAARanges(1 To QCAARangeCapacity)
     End If
     QCAARanges(QCAARangeCount).startPos = startPos
@@ -797,14 +807,48 @@ Public Sub QCAA_AddRange(ByVal startPos As Long, _
 End Sub
 
 Private Sub QCAA_AddMajorRange(ByVal startPos As Long, ByVal endPos As Long)
+    Dim lo As Long
+    Dim hi As Long
+    Dim mid As Long
+    Dim insertAt As Long
+    Dim i As Long
     QCAA_MajorCount = QCAA_MajorCount + 1
     If QCAA_MajorCount > QCAA_MajorCapacity Then
-        QCAA_MajorCapacity = QCAA_MajorCount + 200
+        If QCAA_MajorCapacity < 32 Then
+            QCAA_MajorCapacity = 32
+        Else
+            QCAA_MajorCapacity = QCAA_MajorCapacity * 2
+        End If
+        If QCAA_MajorCapacity < QCAA_MajorCount Then QCAA_MajorCapacity = QCAA_MajorCount
         ReDim Preserve QCAA_MajorStarts(1 To QCAA_MajorCapacity)
         ReDim Preserve QCAA_MajorEnds(1 To QCAA_MajorCapacity)
     End If
-    QCAA_MajorStarts(QCAA_MajorCount) = startPos
-    QCAA_MajorEnds(QCAA_MajorCount) = endPos
+    ' Keep the index sorted by startPos so containment queries can binary
+    ' search instead of scanning every major range on every citation match.
+    If QCAA_MajorCount = 1 Then
+        insertAt = 1
+    ElseIf QCAA_MajorStarts(QCAA_MajorCount - 1) <= startPos Then
+        insertAt = QCAA_MajorCount
+    Else
+        insertAt = 1
+        lo = 1
+        hi = QCAA_MajorCount - 1
+        Do While lo <= hi
+            mid = (lo + hi) \ 2
+            If QCAA_MajorStarts(mid) <= startPos Then
+                insertAt = mid + 1
+                lo = mid + 1
+            Else
+                hi = mid - 1
+            End If
+        Loop
+        For i = QCAA_MajorCount - 1 To insertAt Step -1
+            QCAA_MajorStarts(i + 1) = QCAA_MajorStarts(i)
+            QCAA_MajorEnds(i + 1) = QCAA_MajorEnds(i)
+        Next i
+    End If
+    QCAA_MajorStarts(insertAt) = startPos
+    QCAA_MajorEnds(insertAt) = endPos
 End Sub
 
 Public Sub QCAA_SortRanges()
@@ -917,17 +961,30 @@ Public Function QCAA_IsRangeOverlappingExcluded(ByVal startPos As Long, ByVal en
 End Function
 
 Public Function QCAA_IsInsideExistingMajorRange(ByVal startPos As Long, ByVal endPos As Long) As Boolean
-    ' Scans only the Major index, not every exclusion range.
+    ' Binary-searches the sorted Major index, then checks candidate ranges
+    ' backwards (an outer section can contain an inner one).
+    Dim lo As Long
+    Dim hi As Long
+    Dim mid As Long
+    Dim candidate As Long
     Dim i As Long
-    For i = 1 To QCAA_MajorCount
-        If startPos >= QCAA_MajorStarts(i) Then
-            If endPos <= QCAA_MajorEnds(i) Then
-                QCAA_IsInsideExistingMajorRange = True
-                Exit Function
-            End If
+    lo = 1
+    hi = QCAA_MajorCount
+    Do While lo <= hi
+        mid = (lo + hi) \ 2
+        If QCAA_MajorStarts(mid) <= startPos Then
+            candidate = mid
+            lo = mid + 1
+        Else
+            hi = mid - 1
+        End If
+    Loop
+    For i = candidate To 1 Step -1
+        If QCAA_MajorEnds(i) >= endPos And QCAA_MajorStarts(i) <= startPos Then
+            QCAA_IsInsideExistingMajorRange = True
+            Exit Function
         End If
     Next i
-    QCAA_IsInsideExistingMajorRange = False
 End Function
 
 Public Function QCAA_ExcludedCategoryAt(ByVal startPos As Long, ByVal endPos As Long) As String
@@ -1003,7 +1060,7 @@ Public Function QCAA_CountIncludedWords(ByVal doc As Document) As Long
     paraCounter = 0
     For Each para In mainStory.Paragraphs
         paraCounter = paraCounter + 1
-        If paraCounter Mod 50 = 0 Then
+        If paraCounter Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: counting paragraph " & paraCounter & "..."
             DoEvents
         End If
@@ -1518,6 +1575,7 @@ Public Function QCAA_CountTextBoxWords(ByVal doc As Document) As Long
     Dim shp As Shape
     Dim i As Long
     Dim count As Long
+    Dim anchorPos As Long
     On Error Resume Next
     If doc.Shapes.Count = 0 Then
         If Err.Number = 0 Then
@@ -1531,11 +1589,27 @@ Public Function QCAA_CountTextBoxWords(ByVal doc As Document) As Long
         Err.Clear
         Set shp = doc.Shapes(i)
         If Err.Number = 0 Then
-            If shp.TextFrame.HasText Then
-                count = count + QCAA_WordCountInText(shp.TextFrame.TextRange.text)
+            ' A text box or call-out anchored inside an excluded section
+            ' (title page, contents, captions, reference list, appendixes,
+            ' data tables) is excluded with that section.
+            anchorPos = 0
+            anchorPos = shp.Anchor.Start
+            If Err.Number <> 0 Then
+                anchorPos = 0
+                Err.Clear
             End If
-            If shp.Type = msoGroup Then
-                count = count + QCAA_CountGroupText(shp)
+            If QCAARangeCount > 0 Then
+                If QCAA_IsRangeOverlappingExcluded(anchorPos, anchorPos + 1) Then
+                    anchorPos = -1
+                End If
+            End If
+            If anchorPos >= 0 Then
+                If shp.TextFrame.HasText Then
+                    count = count + QCAA_WordCountInText(shp.TextFrame.TextRange.text)
+                End If
+                If shp.Type = msoGroup Then
+                    count = count + QCAA_CountGroupText(shp)
+                End If
             End If
         Else
             Err.Clear
@@ -2513,18 +2587,16 @@ Public Function QCAA_IsAppendixHeading(ByVal cleanText As String) As Boolean
             Exit Function
     End Select
     If QCAA_TextWordCount(cleanText) <= 8 Then
-        If Left$(cleanText, 9) = "appendix " Then
-            QCAA_IsAppendixHeading = True
-            Exit Function
-        End If
-        If Left$(cleanText, 6) = "annex " Then
-            QCAA_IsAppendixHeading = True
-            Exit Function
-        End If
-        If Left$(cleanText, 11) = "attachment " Then
-            QCAA_IsAppendixHeading = True
-            Exit Function
-        End If
+        Dim prefixes As Variant
+        Dim prefix As Variant
+        prefixes = Array("appendix ", "appendixes ", "appendices ", "annex ", _
+                         "annexes ", "annexure ", "annexures ", "attachment ", "attachments ")
+        For Each prefix In prefixes
+            If Left$(cleanText, Len(CStr(prefix))) = CStr(prefix) Then
+                QCAA_IsAppendixHeading = True
+                Exit Function
+            End If
+        Next prefix
     End If
     QCAA_IsAppendixHeading = False
 End Function
@@ -2824,60 +2896,11 @@ Public Function QCAA_IsProductWord(ByVal word As String) As Boolean
 End Function
 
 Public Function QCAA_TextHasCitationCue(ByVal txt As String) As Boolean
-    ' Same test as the old regex "\d{4}|n\.?\s*d\.": four consecutive digits,
-    ' or n / optional dot / optional spaces / d / dot. A character scan is far
-    ' cheaper than a RegExp call for the thousands of ordinary paragraphs that
-    ' fail it.
-    Dim i As Long
-    Dim n As Long
-    Dim code As Long
-    QCAA_TextHasCitationCue = False
-    n = Len(txt)
-    For i = 1 To n - 3
-        code = AscW(Mid$(txt, i, 1))
-        If code >= 48 And code <= 57 Then
-            code = AscW(Mid$(txt, i + 1, 1))
-            If code >= 48 And code <= 57 Then
-                code = AscW(Mid$(txt, i + 2, 1))
-                If code >= 48 And code <= 57 Then
-                    code = AscW(Mid$(txt, i + 3, 1))
-                    If code >= 48 And code <= 57 Then
-                        QCAA_TextHasCitationCue = True
-                        Exit Function
-                    End If
-                End If
-            End If
-        End If
-    Next i
-    For i = 1 To n - 2
-        code = AscW(Mid$(txt, i, 1))
-        If code = 110 Or code = 78 Then
-            i = i + 1
-            If i <= n Then
-                If Mid$(txt, i, 1) = "." Then i = i + 1
-            End If
-            Do While i <= n
-                code = AscW(Mid$(txt, i, 1))
-                If code = 32 Or code = 9 Or code = 10 Or code = 13 Or code = 12 Then
-                    i = i + 1
-                Else
-                    Exit Do
-                End If
-            Loop
-            If i <= n Then
-                code = AscW(Mid$(txt, i, 1))
-                If code = 100 Or code = 68 Then
-                    If i < n Then
-                        If Mid$(txt, i + 1, 1) = "." Then
-                            QCAA_TextHasCitationCue = True
-                            Exit Function
-                        End If
-                    End If
-                End If
-            End If
-            i = i - 1
-        End If
-    Next i
+    ' Four consecutive digits, or n / optional dot / optional spaces / d / dot.
+    ' One cached RegExp.Test beats two per-character Mid$/AscW scans over
+    ' every paragraph in the document.
+    If Len(txt) < 4 Then Exit Function
+    QCAA_TextHasCitationCue = QCAA_Regex("\d{4}|n\.?\s*d\.").Test(txt)
 End Function
 
 Public Sub QCAA_AddTypedCitationExclusions(ByVal doc As Document)
@@ -2904,7 +2927,7 @@ Public Sub QCAA_AddTypedCitationExclusions(ByVal doc As Document)
     paraCounter = 0
     For Each para In mainStory.Paragraphs
         paraCounter = paraCounter + 1
-        If paraCounter Mod 50 = 0 Then
+        If paraCounter Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: checking typed citations in paragraph " & paraCounter & "..."
             DoEvents
         End If
@@ -2954,7 +2977,7 @@ Public Sub QCAA_AddUrlExclusions(ByVal doc As Document)
     paraCounter = 0
     For Each para In mainStory.Paragraphs
         paraCounter = paraCounter + 1
-        If paraCounter Mod 50 = 0 Then
+        If paraCounter Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: checking links in paragraph " & paraCounter & "..."
             DoEvents
         End If
@@ -3004,7 +3027,7 @@ Public Sub QCAA_AddNumericExpressionExclusions(ByVal doc As Document)
     paraCounter = 0
     For Each para In mainStory.Paragraphs
         paraCounter = paraCounter + 1
-        If paraCounter Mod 50 = 0 Then
+        If paraCounter Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: excluding numbers in paragraph " & paraCounter & "..."
             DoEvents
         End If
@@ -3058,7 +3081,7 @@ Public Sub QCAA_AddSymbolExclusions(ByVal doc As Document)
     paraCounter = 0
     For Each para In mainStory.Paragraphs
         paraCounter = paraCounter + 1
-        If paraCounter Mod 50 = 0 Then
+        If paraCounter Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: excluding symbols in paragraph " & paraCounter & "..."
             DoEvents
         End If
@@ -3688,14 +3711,10 @@ Public Function QCAA_NoteLooksBibliographic(ByVal txt As String) As Boolean
     clean = Trim$(QCAA_CleanParagraphText(txt))
     If Len(clean) < 8 Then Exit Function
     If Len(clean) > 320 Then Exit Function
-    If InStr(1, clean, "http", vbTextCompare) > 0 Then
-        QCAA_NoteLooksBibliographic = True
-        Exit Function
-    End If
-    If InStr(1, clean, "doi", vbTextCompare) > 0 Then
-        QCAA_NoteLooksBibliographic = True
-        Exit Function
-    End If
+    ' A URL/DOI alone is not a bibliography: an evidence footnote such as
+    ' "Raw data: https://..." is still part of the response. It only becomes
+    ' bibliographic when it also carries a reference shape (year, Retrieved,
+    ' or author-initial style).
     Set regex = QCAA_Regex("^[A-Z][A-Za-z'" & Chr(39) & "]{1,40},\s*([A-Z]\.\s*)+")
     If regex.Test(clean) Then
         QCAA_NoteLooksBibliographic = True
@@ -3703,11 +3722,17 @@ Public Function QCAA_NoteLooksBibliographic(ByVal txt As String) As Boolean
     End If
     Set regex = QCAA_Regex("\((19|20)\d{2}[a-z]?\)")
     If regex.Test(clean) Then
-        If InStr(1, clean, "Retrieved", vbTextCompare) > 0 Then
+        If InStr(1, clean, "http", vbTextCompare) > 0 Or _
+           InStr(1, clean, "doi:", vbTextCompare) > 0 Or _
+           InStr(1, clean, "Retrieved", vbTextCompare) > 0 Or _
+           InStr(1, clean, " pp. ", vbTextCompare) > 0 Or _
+           InStr(1, clean, " p. ", vbTextCompare) > 0 Then
             QCAA_NoteLooksBibliographic = True
             Exit Function
         End If
-        If InStr(1, clean, " pp. ", vbTextCompare) > 0 Or InStr(1, clean, " p. ", vbTextCompare) > 0 Then
+    End If
+    If InStr(1, clean, "Retrieved", vbTextCompare) > 0 Then
+        If InStr(1, clean, "http", vbTextCompare) > 0 Or InStr(1, clean, "doi:", vbTextCompare) > 0 Then
             QCAA_NoteLooksBibliographic = True
         End If
     End If
@@ -3827,32 +3852,51 @@ Public Sub QCAA_AddDataTableExclusions(ByVal doc As Document)
     ' QCAA_JudgementWords so the worst-case count can put them back.
     Dim tbl As Table
     Dim i As Long
-    Dim nesting As Long
     On Error Resume Next
     For i = 1 To doc.Tables.Count
         Err.Clear
         Set tbl = doc.Tables(i)
         If Err.Number = 0 Then
             If Not tbl Is Nothing Then
-                nesting = 1
-                nesting = tbl.NestingLevel
-                Err.Clear
-                ' A nested table sits inside its parent's range, so excluding
-                ' the parent already covers it and its words must not be
-                ' added to the worst-case total twice.
-                If nesting <= 1 Then
-                    If QCAA_IsRawDataTable(tbl) Then
-                        If Not QCAA_IsInsideExistingMajorRange(tbl.Range.Start, tbl.Range.End) Then
-                            QCAA_JudgementWords = QCAA_JudgementWords + _
-                                QCAA_PatternWordCount(Replace(tbl.Range.text, Chr(7), " "))
-                        End If
-                        QCAA_AddRange tbl.Range.Start, tbl.Range.End, "Data or calculation table", "Major"
-                    End If
-                End If
+                QCAA_ExcludeDataTable tbl, True
+                QCAA_ExcludeNestedDataTables tbl
             End If
         End If
         Err.Clear
     Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub QCAA_ExcludeNestedDataTables(ByVal parent As Table)
+    Dim tbl As Table
+    Dim i As Long
+    On Error Resume Next
+    For i = 1 To parent.Tables.Count
+        Err.Clear
+        Set tbl = parent.Tables(i)
+        If Err.Number = 0 Then
+            If Not tbl Is Nothing Then
+                QCAA_ExcludeDataTable tbl, False
+                QCAA_ExcludeNestedDataTables tbl
+            End If
+        End If
+        Err.Clear
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub QCAA_ExcludeDataTable(ByVal tbl As Table, ByVal countJudgement As Boolean)
+    Dim covered As Boolean
+    On Error Resume Next
+    If Not QCAA_IsRawDataTable(tbl) Then GoTo Done
+    covered = QCAA_IsInsideExistingMajorRange(tbl.Range.Start, tbl.Range.End)
+    If Not covered And countJudgement Then
+        QCAA_JudgementWords = QCAA_JudgementWords + _
+            QCAA_PatternWordCount(Replace(tbl.Range.text, Chr(7), " "))
+    End If
+    QCAA_AddRange tbl.Range.Start, tbl.Range.End, "Data or calculation table", "Major"
+Done:
+    Err.Clear
     On Error GoTo 0
 End Sub
 
@@ -3873,17 +3917,19 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
     Dim totalCells As Long
     Dim tableText As String
     Dim numberRegex As Object
-    Dim wordRegex As Object
+    Dim matches As Object
     Dim cellNumbers As Long
     Dim cellWords As Long
+    Dim tokenStarts() As Long
+    Dim tokenLens() As Long
+    Dim tokenCount As Long
     On Error Resume Next
     Set numberRegex = QCAA_Regex("([<>=+\-]?\s*\d+(,\d{3})*(\.\d+)?)(\s*[xX]\s*10\s*[+\-]?\s*\d+)?%?")
-    QCAA_InitPattern
-    Set wordRegex = QCAA_Regex(QCAA_WordPattern)
-    ' Six cells are required, so a smaller table cannot qualify.
+    ' Two cells are enough for a small raw-data table (e.g. a 1x2 measurement
+    ' row); word-only tables still fail the numeric-share test below.
     totalCells = tbl.Range.Cells.Count
     If Err.Number = 0 Then
-        If totalCells < 6 Then
+        If totalCells < 2 Then
             On Error GoTo 0
             Exit Function
         End If
@@ -3906,8 +3952,10 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
         If Err.Number = 0 Then
             If Len(Trim$(cellText)) > 0 Then
                 nonEmpty = nonEmpty + 1
-                cellNumbers = numberRegex.Execute(cellText).Count
-                cellWords = wordRegex.Execute(cellText).Count
+                Set matches = numberRegex.Execute(cellText)
+                cellNumbers = matches.Count
+                QCAA_TokenizeWords cellText, tokenStarts, tokenLens, tokenCount, True
+                cellWords = tokenCount
                 If cellNumbers > 0 And cellNumbers >= cellWords Then
                     numericCells = numericCells + 1
                 End If
@@ -3917,6 +3965,95 @@ Public Function QCAA_IsRawDataTable(ByVal tbl As Table) As Boolean
         End If
     Next cell
     On Error GoTo 0
-    If nonEmpty < 6 Then Exit Function
+    If nonEmpty < 2 Then Exit Function
+    If numericCells < 2 And nonEmpty < 6 Then Exit Function
     If numericCells / nonEmpty >= QCAA_TABLE_NUMBER_SHARE Then QCAA_IsRawDataTable = True
+End Function
+
+' ============================================================
+' QCAA PAGE COUNT
+' ------------------------------------------------------------
+' Word's page total includes front/back matter and blanks. QCAA counts only
+' pages used as evidence: a page qualifies when it contains at least one
+' counted word, so title/contents/abstract/reference/appendix-only pages and
+' blank pages drop out while a page mixing abstract and body still counts.
+' ============================================================
+Public Function QCAA_EvidencePageCount(ByVal doc As Document, ByVal wordPageCount As Long) As Long
+    Dim hasEvidence() As Boolean
+    Dim para As Paragraph
+    Dim paraText As String
+    Dim paraStart As Long
+    Dim tokenStarts() As Long
+    Dim tokenLens() As Long
+    Dim tokenTotal As Long
+    Dim rangeIdx As Long
+    Dim ti As Long
+    Dim tokenStart As Long
+    Dim tokenEnd As Long
+    Dim excludedToken As Boolean
+    Dim checkSkipped As Boolean
+    Dim equationHeavy As Boolean
+    Dim p As Long
+    Dim evidence As Long
+    If wordPageCount <= 0 Then
+        QCAA_EvidencePageCount = -1
+        Exit Function
+    End If
+    ReDim hasEvidence(1 To wordPageCount)
+    rangeIdx = 1
+    On Error Resume Next
+    For Each para In doc.StoryRanges(wdMainTextStory).Paragraphs
+        paraStart = QCAA_ParaStart(para)
+        Do While rangeIdx <= QCAARangeCount
+            If QCAARanges(rangeIdx).endPos <= paraStart Then
+                rangeIdx = rangeIdx + 1
+            Else
+                Exit Do
+            End If
+        Loop
+        paraText = QCAA_ParaCountText(para)
+        QCAA_TokenizeWords paraText, tokenStarts, tokenLens, tokenTotal
+        checkSkipped = QCAA_ParaMayHaveSkippedToken(para, paraText)
+        If checkSkipped Then equationHeavy = QCAA_ParagraphIsEquationHeavy(paraText)
+        For ti = 0 To tokenTotal - 1
+            tokenStart = paraStart + tokenStarts(ti)
+            tokenEnd = tokenStart + tokenLens(ti)
+            Do While rangeIdx <= QCAARangeCount
+                If QCAARanges(rangeIdx).startPos < tokenEnd Then
+                    rangeIdx = rangeIdx + 1
+                Else
+                    Exit Do
+                End If
+            Loop
+            excludedToken = False
+            If rangeIdx > 1 Then
+                If QCAARanges(rangeIdx - 1).endPos > tokenStart Then
+                    If QCAARanges(rangeIdx - 1).category <> "NumberSymbol" Then
+                        excludedToken = True
+                    ElseIf tokenStart >= QCAARanges(rangeIdx - 1).startPos And _
+                           tokenEnd <= QCAARanges(rangeIdx - 1).endPos Then
+                        excludedToken = True
+                    End If
+                End If
+            End If
+            If Not excludedToken And checkSkipped Then
+                If Not QCAA_TokenIsCounted(paraText, tokenStarts(ti), _
+                                           Mid$(paraText, tokenStarts(ti) + 1, tokenLens(ti)), _
+                                           equationHeavy) Then excludedToken = True
+            End If
+            If Not excludedToken Then
+                p = para.Range.Information(wdActiveEndPageNumber)
+                If Err.Number = 0 And p >= 1 And p <= wordPageCount Then
+                    hasEvidence(p) = True
+                End If
+                Err.Clear
+                Exit For
+            End If
+        Next ti
+    Next para
+    On Error GoTo 0
+    For p = 1 To wordPageCount
+        If hasEvidence(p) Then evidence = evidence + 1
+    Next p
+    QCAA_EvidencePageCount = evidence
 End Function

@@ -61,7 +61,7 @@ Public Const QCAA_DEFAULT_WORD_LIMIT As Long = 2000
 ' Raise QCAA_TOOL_VERSION for every release, and keep version.json in the
 ' repository at the same number. The "Check for updates" ribbon button
 ' compares the two.
-Public Const QCAA_TOOL_VERSION As String = "2.3"
+Public Const QCAA_TOOL_VERSION As String = "3.0"
 Public Const QCAA_UPDATE_OWNER As String = "Prototype0S"
 Public Const QCAA_UPDATE_REPO As String = "QCAA-Word-word-count-tool"
 Public Const QCAA_UPDATE_BRANCH As String = "main"
@@ -177,9 +177,9 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
     On Error GoTo ErrorHandler
     difference = standardCount - qcaaCount
     worstCase = qcaaCount + QCAA_JudgementWords
-    ' QCAA assesses a page count alongside the word count. Word's own page
-    ' statistic is reported as-is; excluded front/back matter still counts
-    ' towards it, so the label says so.
+    ' QCAA counts only pages used as evidence: title, contents, abstract,
+    ' bibliography, appendixes and blank pages are excluded. Word's raw page
+    ' total is shown beside it for transparency.
     pageCount = -1
     On Error Resume Next
     pageCount = doc.ComputeStatistics(wdStatisticPages, True)
@@ -188,6 +188,7 @@ Public Sub QCAA_Run(ByVal presetChoice As String)
         Err.Clear
     End If
     On Error GoTo ErrorHandler
+    pageCount = QCAA_EvidencePageCount(doc, pageCount)
     ' A student often types "Word count: 796" on the title page. Compare the
     ' detected count with it so a mismatch is visible straight away.
     statedCount = QCAA_FindStatedWordCount(doc, statedPhrase)
@@ -260,7 +261,7 @@ Public Function QCAA_CountMessage(ByVal qcaaCount As Long, ByVal standardCount A
           "Included: body " & QCAA_BodyWords & " | tables " & QCAA_TableWords & " | notes " & QCAA_NoteWordsCount & " | text boxes " & QCAA_TextBoxWordsCount & vbCrLf & _
           "Excluded words: sections/captions/links " & QCAA_ExclMajorWords & " | equation/ordinal tokens " & QCAA_ExclNumberWords & " | citations " & QCAA_ExclCitationWords & vbCrLf
     If pageCount >= 0 Then
-        msg = msg & "Pages (Word total, including title, contents and references): " & pageCount & vbCrLf
+        msg = msg & "Pages (QCAA evidence, excluding title/contents/abstract/references/appendices/blank): " & pageCount & vbCrLf
     Else
         msg = msg & "Pages: not available for this document" & vbCrLf
     End If
@@ -420,7 +421,7 @@ Public Sub QCAA_ApplyExclusionHighlights(ByVal doc As Document)
     Dim colour As WdColorIndex
     If QCAARangeCount = 0 Then Exit Sub
     For i = 1 To QCAARangeCount
-        If i Mod 50 = 0 Then
+        If i Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: highlighting exclusion range " & i & " of " & QCAARangeCount & "..."
             DoEvents
         End If
@@ -574,7 +575,7 @@ Public Sub QCAA_CopyDeletedRangesToLog(ByVal doc As Document, ByVal logStart As 
     If QCAARangeCount = 0 Then Exit Sub
     inlineCount = 0
     For i = 1 To QCAARangeCount
-        If i Mod 50 = 0 Then
+        If i Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: copying exclusion log range " & i & " of " & QCAARangeCount & "..."
             DoEvents
         End If
@@ -612,7 +613,7 @@ Public Sub QCAA_DeleteExcludedRanges(ByVal doc As Document, ByVal logStart As Lo
     Dim endPos As Long
     If QCAARangeCount = 0 Then Exit Sub
     For i = QCAARangeCount To 1 Step -1
-        If i Mod 50 = 0 Then
+        If i Mod 500 = 0 Then
             Application.StatusBar = "QCAA Word Count Tool: deleting exclusion range " & i & "..."
             DoEvents
         End If
@@ -1351,21 +1352,50 @@ UpdateError:
              vbExclamation, "Check for updates"
 End Sub
 
-' Reads the first string value for a key in a small flat JSON object.
+' Reads the first string value for a top-level-style key in a small JSON object.
+' Requires "key" to sit in key position (preceded by { or ,) and honours
+' backslash escapes inside the value.
 Public Function QCAA_JsonString(ByVal body As String, ByVal key As String) As String
     Dim keyPos As Long
+    Dim before As Long
     Dim colonPos As Long
     Dim openPos As Long
     Dim closePos As Long
+    Dim ch As String
     QCAA_JsonString = ""
     keyPos = InStr(1, body, """" & key & """", vbTextCompare)
+    Do While keyPos > 0
+        before = keyPos - 1
+        Do While before > 0
+            ch = Mid$(body, before, 1)
+            If ch = " " Or ch = vbTab Or ch = vbCr Or ch = vbLf Then
+                before = before - 1
+            Else
+                Exit Do
+            End If
+        Loop
+        If before > 0 Then
+            If Mid$(body, before, 1) = "{" Or Mid$(body, before, 1) = "," Then Exit Do
+        End If
+        keyPos = InStr(keyPos + 1, body, """" & key & """", vbTextCompare)
+    Loop
     If keyPos = 0 Then Exit Function
     colonPos = InStr(keyPos + Len(key) + 2, body, ":")
     If colonPos = 0 Then Exit Function
     openPos = InStr(colonPos + 1, body, """")
     If openPos = 0 Then Exit Function
-    closePos = InStr(openPos + 1, body, """")
-    If closePos = 0 Then Exit Function
+    closePos = openPos + 1
+    Do While closePos <= Len(body)
+        ch = Mid$(body, closePos, 1)
+        If ch = "\" Then
+            closePos = closePos + 2
+        ElseIf ch = """" Then
+            Exit Do
+        Else
+            closePos = closePos + 1
+        End If
+    Loop
+    If closePos > Len(body) Then Exit Function
     QCAA_JsonString = Mid$(body, openPos + 1, closePos - openPos - 1)
 End Function
 
@@ -1417,15 +1447,18 @@ Public Function QCAA_CleanVersion(ByVal versionText As String) As String
     QCAA_CleanVersion = cleaned
 End Function
 
-' Fetches a URL. Only the server object is used because it is the one that
-' supports setTimeouts; the WinINet object has no timeout and can freeze Word
-' forever on a dead proxy. If no server object is usable, fail fast.
+' Fetches an HTTPS URL on the project's own GitHub hosts. Only the server
+' object is used because it is the one that supports setTimeouts; the WinINet
+' object has no timeout and can freeze Word forever on a dead proxy.
 Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String, _
                              Optional ByVal acceptTypes As String = "") As Boolean
     Dim http As Object
     Dim attempt As Long
+    Dim text As String
+    Const MAX_BODY As Long = 262144
 
     body = ""
+    If Not QCAA_IsUpdateUrl(url) Then Exit Function
     For attempt = 1 To 2
         Set http = Nothing
         On Error Resume Next
@@ -1443,16 +1476,19 @@ Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String, _
                 If Err.Number = 0 Then
                     http.setRequestHeader "Cache-Control", "no-cache"
                     http.setRequestHeader "Pragma", "no-cache"
+                    http.setRequestHeader "User-Agent", "QCAA-Word-Count-Tool"
                     If Len(acceptTypes) > 0 Then http.setRequestHeader "Accept", acceptTypes
-                    If Len(acceptTypes) > 0 Then http.setRequestHeader "User-Agent", "QCAA-Word-Count-Tool"
                     Err.Clear
                     http.Send
                     If Err.Number = 0 Then
                         If http.Status = 200 Then
-                            body = http.responseText
-                            On Error GoTo 0
-                            QCAA_HttpGet = True
-                            Exit Function
+                            text = http.responseText
+                            If Err.Number = 0 And Len(text) <= MAX_BODY Then
+                                body = text
+                                On Error GoTo 0
+                                QCAA_HttpGet = True
+                                Exit Function
+                            End If
                         End If
                     End If
                 End If
@@ -1461,6 +1497,29 @@ Public Function QCAA_HttpGet(ByVal url As String, ByRef body As String, _
         Err.Clear
         On Error GoTo 0
     Next attempt
+End Function
+
+' Allows only HTTPS requests to the three GitHub hosts used by the update
+' check. Redirects to another host are still followed by MSXML, but the
+' initial URL can never be pointed at local files or an arbitrary server.
+Public Function QCAA_IsUpdateUrl(ByVal url As String) As Boolean
+    Dim lower As String
+    Dim rest As String
+    Dim host As String
+    Dim slash As Long
+    lower = LCase$(Trim$(url))
+    If Left$(lower, 8) <> "https://" Then Exit Function
+    rest = Mid$(lower, 9)
+    slash = InStr(rest, "/")
+    If slash > 0 Then
+        host = Left$(rest, slash - 1)
+    Else
+        host = rest
+    End If
+    Select Case host
+        Case "api.github.com", "raw.githubusercontent.com", "github.com"
+            QCAA_IsUpdateUrl = True
+    End Select
 End Function
 
 Public Sub QCAA_SetBusy(ByVal busy As Boolean)
@@ -1473,25 +1532,39 @@ Public Sub QCAA_SetBusy(ByVal busy As Boolean)
     Err.Clear
 End Sub
 
-' Opens a web address in the default browser. Late-bound on purpose: an
-' Application.FollowHyperlink call would only fail when this procedure is first
-' reached, which is exactly when a teacher clicks "Yes, show me the update".
+' Opens the project's HTTPS download page in the default browser. Late-bound
+' on purpose: an Application.FollowHyperlink call would only fail when this
+' procedure is first reached, which is exactly when a teacher clicks "Yes".
+' A raw Shell command is never used: a URL containing quotes or shell
+' metacharacters would become command injection.
 Public Sub QCAA_OpenUrl(ByVal url As String)
     Dim shellApp As Object
-    On Error Resume Next
-    Set shellApp = CreateObject("Shell.Application")
-    If Not shellApp Is Nothing Then
-        shellApp.ShellExecute url, "", "", "open", 2
+    Dim opened As Boolean
+    Dim lower As String
+    Dim rest As String
+    Dim slash As Long
+    Dim host As String
+    lower = LCase$(Trim$(url))
+    If Left$(lower, 8) = "https://" Then
+        rest = Mid$(lower, 9)
+        slash = InStr(rest, "/")
+        If slash > 0 Then host = Left$(rest, slash - 1) Else host = rest
+        If host = "github.com" And InStr(rest, """") = 0 And _
+           InStr(rest, vbCr) = 0 And InStr(rest, vbLf) = 0 Then
+            On Error Resume Next
+            Set shellApp = CreateObject("Shell.Application")
+            If Not shellApp Is Nothing Then
+                shellApp.ShellExecute url, "", "", "open", 2
+                opened = (Err.Number = 0)
+            End If
+            Err.Clear
+            On Error GoTo 0
+        End If
     End If
-    If Err.Number <> 0 Or shellApp Is Nothing Then
-        Err.Clear
-        Shell "rundll32 url.dll,FileProtocolHandler " & url, vbNormalFocus
-    End If
-    If Err.Number <> 0 Then
-        Err.Clear
+    If Not opened Then
         QCAA_Say "The browser could not be started from Word." & vbCrLf & vbCrLf & _
-                 "Open this address in your browser:" & vbCrLf & url, vbInformation, "Check for updates"
+                 "Open this address in your browser:" & vbCrLf & QCAA_ReleasesPageUrl(), _
+                 vbInformation, "Check for updates"
     End If
-    On Error GoTo 0
 End Sub
 

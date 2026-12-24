@@ -30,6 +30,8 @@ FORBIDDEN = [
     (re.compile(r"\bActiveWorkbook\b"), "Excel-only member"),
     (re.compile(r"\bThisWorkbook\b"), "Excel-only member"),
     (re.compile(r"\bActiveSheet\b"), "Excel-only member"),
+    (re.compile(r'\bShell\s+"'), "Unquoted Shell command; use Shell.Application.ShellExecute with a validated URL"),
+    (re.compile(r'CreateObject\s*\(\s*"WScript\.Shell"'), "Avoid WScript.Shell command execution from an add-in"),
 ]
 
 

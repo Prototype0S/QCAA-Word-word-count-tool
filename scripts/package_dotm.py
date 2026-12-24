@@ -12,7 +12,7 @@ outdir.mkdir(parents=True, exist_ok=True)
 
 # Extract the freshly saved template
 with zipfile.ZipFile(dotm) as z:
-    z.extractall(work)
+    z.extractall(work, filter="data")
 
 customui = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui">

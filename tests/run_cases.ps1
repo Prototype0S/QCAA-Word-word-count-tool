@@ -39,7 +39,11 @@ try {
         $text = Get-Content $outFile -ErrorAction SilentlyContinue
         $adjusted = ($text | Where-Object { $_ -like 'adjusted=*' }) -replace 'adjusted=', ''
         $want = $expected[$file.Name]
-        if ($text -and $text[0] -like 'ERROR*') {
+        if (-not $text) {
+            $fail++
+            Write-Host ("FAIL {0}: no probe output" -f $file.Name)
+        }
+        elseif ($text[0] -like 'ERROR*') {
             $fail++
             Write-Host ("FAIL {0}: {1}" -f $file.Name, $text[0])
         }
